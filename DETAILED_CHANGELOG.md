@@ -9,6 +9,37 @@ below; drop sections that genuinely don't apply.
 
 ---
 
+## 2026-12-03 — Issue #17 follow-ups + findings-wipe fix (PR #19 parity)
+
+**Summary:** Closed the gaps between our #17 implementation and PR #19 (the watchdog's overlapping PR): DKIM revoked/malformed/unparseable keys, `t=y` testing mode, unknown `k=` types, SHA-1 DS digest types, and a new SSHFP weak-crypto check — plus a significant pre-existing bug both efforts surfaced: `performSecurityAnalysis()` *assigned* detector results to `dnsIssues`/`emailIssues`, wiping every finding pushed earlier in the run.
+
+**Why:** The maintainer asked to compare our committed #17 work against the ai-anant comment and PR #19 and implement the PR's "Not in this PR (same theme, follow-ups)" section. Gap analysis: our version already covered RSA sizes, ed25519, SHA-1 `h=`, DNSSEC algorithms and SSHFP was absent; the PR uniquely covered revoked/malformed/unparseable `p=`, `t=y`, unknown `k=`, and found the append-vs-assign bug. The bug was confirmed in our tree — and larger than the PR reported: the same pattern on the `dnsIssues` line also wiped DNSSEC and dangling-NS findings (pre-existing since those features landed).
+
+**What changed:**
+- `js/analysis-controller.js`: the two detector assignments are now `push(...)` appends (restores DNSSEC/SPF-chain/MTA-STS/DKIM findings in full mode); `auditDKIMKeyStrength()` maps the new key-strength levels to issues; DS digest findings wired as "Weak DNSSEC Digest" (medium); new SSHFP check wired as "Weak SSHFP Cryptography" (medium) with `securityResults.sshfp`.
+- `js/dns-analyzer.js`: `parseDKIMRecord()` accepts empty `p=` (revoked, RFC 6376 §3.6.1) and missing `p=` (malformed); flags (`t=`) are extracted before the strength assessment and feed `keyStrength.testingMode`; `analyzeDKIMKeyStrength()` returns `revoked`/`malformed`/`undecodable`/`unknown-keytype` levels; `assessDNSSECAlgorithms()` now also assesses DS digest types (SHA-1 = deprecated per RFC 4509); new `checkSSHFP()` / `parseSSHFPRecord()` (DSA algorithm or SHA-1 fingerprint = weak, RFC 4255/6594).
+- `mdfiles/test_security_fixes.html`: +5 tests (revoked/malformed/t=y/unknown-k findings, SHA-1 DS digest, SSHFP parse + weak detection, and a full-mode `performSecurityAnalysis` integration test proving the append fix). Updated expectations: empty `p=` → revoked, undecodable → flagged.
+
+**How / commands run:**
+```sh
+python3 /tmp/opencode/web/run_tests.py      # 23/23 (security suite incl. new tests)
+python3 /tmp/opencode/web/run_ai_tests.py   # 23/23 (AI suite, unchanged)
+python3 /tmp/opencode/web/syntax_check.py   # all js parse + instantiate
+git diff --check; aidc-scan
+```
+
+**Errors encountered & resolution:** (1) `t=y` was never detected because `info.flags` is extracted *after* the strength assessment in `parseDKIMRecord` — moved flags extraction above the `p=` block (test caught it). (2) The new unknown-`k=` branch changed the hostile-`k=` test expectation from `strong` to `unknown-keytype` (arguably better: hostile key types now surface as low findings instead of silent passes) — test updated.
+
+**Verification:** 28/28 + 23/23 browser tests pass headlessly; integration test proves detector findings coexist with early-pushed findings (would fail if the assignment were restored); TLSA documented as not judgeable from DNS-only data (needs the certificate); NSEC3PARAM excluded — it carries no weak-crypto signal (presence/iteration counts are operational, not cryptographic). `logs/` untouched.
+
+**TLSA weak-hash follow-up (same day, maintainer suggestion "crt.sh data would help?"):** Verified live before implementing: crt.sh JSON endpoint is CORS-open (`ACAO: *`), but its certificate-download endpoint (`crt.sh/?d=<id>`) sends **no CORS headers** — cert bytes cannot be fetched in-browser, so certificate signature-hash/key-size judgment remains impossible client-side. However, the already-integrated Cert Spotter issuances API (CORS `ACAO: *` verified, no API key) publishes `pubkey_sha256`/`cert_sha256`/`tbs_sha256` per certificate — enabling **positive TLSA pin matching without any cert bytes**: live proof captured for wisser.se (`_25._tcp.mox.wisser.se` pin `80a53afc…` matched exactly to a Cert Spotter issuance, along with the second pin `8a08502f…`). Implemented as `verifyTLSAPins()` in `js/dns-analyzer.js` (per-host queries with dedupe/caching, verdicts: ok / revoked / unmatched / unverifiable / unsupported / unavailable — never guesses), mapped to findings in `performSecurityAnalysis()` (Revoked + Pin Mismatch = medium; an `expired` verdict exists as a defensive branch since the API normally lists only unexpired issuances), summary line in the DANE card, `securityResults.tlsaVerification` stored. Fixtures in the test suite mirror the live API response shapes captured today.
+
+**TLSA fresh-eyes review outcomes (all fixed):** (1) HIGH — first-match `.find()` misattributed certificates when one key spans multiple issuances (live-verified: wisser.se's own pins each match two issuances from key-reuse renewals; a revoked old issuance would have produced a false finding despite a live renewal) — all matches are now evaluated, newest live match wins. (2) HIGH — the `expired` headline claim didn't match the API (it lists only unexpired issuances); docs reworded and the verdict demoted to a documented defensive branch. (3) MEDIUM — pin queries used `include_subdomains=true` (burns the 10/hour full-domain budget); now single-hostname budget. (4) MEDIUM — CT listing truncation could surface as a false "DANE Pin Mismatch"; `after`-cursor pagination (3 pages) added and truncation downgrades to unverifiable. (5) MEDIUM — the pre-existing grouped-issue title sink rendered `description` unescaped, newly reachable via DNS-sourced hostnames in pin findings; `escapeHtml` added. (6) LOW — invalid usage/selector values and malformed hash lengths now map to `unsupported` instead of being hash-matched. (7) LOW — renderer distinguishes "lookup failed" from "0/N matched"; API_SOURCES field list corrected. (8) LOW — added tests: key-reuse renewal, CT failure → unavailable, pagination beyond page 1, malformed hash, renderer summary + hostile-host escape, grouped-title escape.
+
+**Notes / follow-ups:** PR #19 remains open upstream — our branch now supersedes its scope (its unique items + its follow-ups are implemented here); closing it in favor of this branch is the maintainer's call. The PR's assign-vs-append fix matches ours exactly.
+
+---
+
 ## 2026-12-03 — Issues #16 and #17: DNSSEC meta-record filtering, MX-host DANE, crypto strength
 
 **Summary:** Fix the two false results reported in issue #16 (spurious CAA warning and spurious "DANE not configured" for `wisser.se`) and add the weak-cryptography heads-up requested in issue #17 (DKIM key size / hash algorithm, DNSSEC signing algorithms).
@@ -50,11 +81,57 @@ aidc-scan
 
 **Verification:** 18/18 browser tests pass headlessly; all modified JS files load and instantiate in Chromium; no stale cache-bust versions. Both #16 root causes were verified against live `wisser.se` DNS before fixing and the DANE fix matches internet.nl's verdict. Dark/light safety for new UI relies on CSS variables already defined in `css/style.css` (`--accent-red/yellow/green`); visual pass pending in the next manual browser session. `logs/` untouched.
 
-**Fresh-eyes review outcomes (all fixed):** (1) CRITICAL — DKIM `k=` tag (DNS-sourced) reached the new selector-badge HTML unescaped; the tag is now sanitized to `[a-z0-9_-]` in `analyzeDKIMKeyStrength` and the badge labels are `escapeHtml`-ed in the renderer. (2) MAJOR — quick-email mode audited overlapping selector lists twice, duplicating issues; `auditDKIMKeyStrength` now dedupes per selector across calls via a set on `securityResults`. (3) MINOR — with >7 MX hosts the apex fallback fell outside the probe cap; the cap now applies to MX hosts only and the apex is always probed last. (4) MINOR — the DER TLV walker had unbounded recursion (RangeError on crafted ~10k-nesting keys); recursion depth is capped at 16. Pre-existing scan findings (missing SRI on the Plausible analytics script; a pattern-level `insertAdjacentHTML` warning whose content is fully `escapeHtml`-ed) were reviewed and intentionally left for a separate decision.
+**Fresh-eyes review outcomes (all fixed):** (1) CRITICAL — DKIM `k=` tag (DNS-sourced) reached the new selector-badge HTML unescaped; the tag is now sanitized to `[a-z0-9_-]` in `analyzeDKIMKeyStrength` and the badge labels are `escapeHtml`-ed in the renderer. (2) MAJOR — quick-email mode audited overlapping selector lists twice, duplicating issues; `auditDKIMKeyStrength` now dedupes per selector across calls via a set on `securityResults`. (3) MINOR — with >7 MX hosts the apex fallback fell outside the probe cap; the cap now applies to MX hosts only and the apex is always probed last. (4) MINOR — the DER TLV walker had unbounded recursion (RangeError on crafted ~10k-nesting keys); recursion depth is capped at 16. Pre-existing scan findings left as-is: the maintainer explicitly accepted the Plausible analytics script without an SRI attribute (decision recorded 2026-12-03); the `insertAdjacentHTML` warning at `js/ui-renderer.js:2522` is a pattern-level finding — every interpolated field is already `escapeHtml`-ed, so it is treated as a false positive pending a possible DOM-API rewrite.
 
 **Notes / follow-ups:** v1.2.0 scope (issue #15) is planned in `PLAN-issues-15-16-17.md`: deterministic Exposure Summary first (guarded by `!isProgressive`), then opt-in WebLLM/Chrome-Summarizer on-device summary; `sw.js` needs a model-host bypass plus the pre-existing `STATIC_ASSETS`/`CACHE_NAME` fixes at that time. The CAA threshold (>3) itself is unchanged — only the counting is now correct; revisit the threshold separately if desired.
 
 ---
+
+## 2026-12-03 — Issues #15 + #18: On-device AI assistant and chat with tools
+
+**Summary:** New optional "AI Assistant" section after every analysis: a deterministic exposure summary (no AI), an opt-in AI-generated summary, and a chat agent that can query the analysis and perform budgeted DNS lookups. Engines: Chrome built-in AI (Summarizer/Prompt API) first; for other browsers a button downloads a ~210 MB SmolLM2 model that runs in WebGPU/WASM (WebLLM). Nothing about the analysis ever leaves the device.
+
+**Why:** Issue #15 (maintainer: start with Chrome built-in LLM; keep downloads tiny) and issue #18 (chat mode where the agent can act via JS functions and persist results to a database). Maintainer decisions for v1.2.0: 210 MB default model (bigger options later), vendored runtime loaded only on demand, chat may trigger DNS lookups, findings go to a dedicated IndexedDB table.
+
+**What changed:**
+- `js/ai-analyzer.js` (new): `detectEngines()` (Summarizer/Prompt API availability + WebGPU probe), Chrome Summarizer/Prompt adapters (streaming, download-progress via `monitor`), WebLLM adapter with **lazy dynamic import** of the vendored bundle and a two-entry model catalog (360M default, 1B optional later), pure `buildDeterministicSummary()` / `buildDigest()`, and button handlers that write only via `textContent`.
+- `js/vendor/web-llm.esm.js` (new, 5.7 MB): vendored self-contained WebLLM ESM build (jsDelivr `@mlc-ai/web-llm@0.2.79/lib/index.js`, zero relative imports; SRI posture preserved — local file, no CDN `import()`). Lazy-loaded; NOT precached by the service worker.
+- `js/ai-chat.js` (new): `AIFindingsStore` — dedicated IndexedDB table `ai_findings` (db `3ptracer_ai`, memory fallback), separate from DNS history per maintainer decision. `AIChat` — whitelisted tool registry (8 data queries + `lookupDNS` with a 10-per-analysis budget through the existing DoH path + `storeFinding`/`listFindings`), JSON tool-call protocol, max 5 iterations, unknown tools rejected, reduced tool set for small WebLLM models, all chat rendering via DOM/`textContent`.
+- `js/ui-renderer.js`: `displayResults` renders the "AI Assistant (On-Device)" collapsible section **guarded by `!isProgressive`** (progressive re-renders per batch); section shows the deterministic summary plus Generate-summary / Load-model buttons and the chat panel.
+- `js/analysis-controller.js`: after both `displayResults` call sites, hands `processedData`/`securityResults`/findings to `window.aiAnalyzer.setContext()` and `window.aiChat.setContext()` (which resets the per-analysis DNS budget). The analysis pipeline itself makes zero AI calls.
+- `index.html` / `about.html`: +2 script tags; cache-bust bump to `?v=1.2.0`; privacy section documents the opt-in on-device AI and its one-time downloads.
+- `sw.js`: fixed `CACHE_NAME` stuck at `v1.0.3` → `v1.2.0`; added the previously missing `/js/common.js` and the new AI modules to `STATIC_ASSETS`; new `AI_MODEL_HOSTS` bypass (huggingface, jsDelivr, esm.run, pypi.mlc.ai, storage.googleapis.com) so `cacheFirst()` never captures multi-hundred-MB weight downloads; vendor bundle intentionally not precached.
+- `.github/workflows/deploy.yml`: copy + verification list for the 2 new modules and the vendor file; JS count echo updated (13 + lazy vendor).
+- `API_SOURCES.md`: new "On-Device AI" section (no external API calls; one-time user-initiated downloads documented).
+- `AGENTS.md`: "Files Currently in Use" list updated to 13 JS files + vendored runtime.
+- `CHANGELOG.md`: `[Unreleased]` Added/Changed entries.
+
+**How / commands run:**
+```sh
+# Vendor the WebLLM runtime (self-contained ESM, 0 relative imports verified)
+curl -sL -o js/vendor/web-llm.esm.js https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2.79/lib/index.js
+
+# Browser tests (no Node): mdfiles/test_ai_features.html with fake engines
+#   executed headlessly via Playwright alongside test_security_fixes.html
+python3 /tmp/opencode/web/run_tests.py           # 18/18 (existing suite)
+python3 /tmp/opencode/web/run_ai_tests.py        # AI suite
+python3 /tmp/opencode/web/syntax_check.py        # all js files parse + instantiate
+
+grep -rn "?v=1\.1\." --include="*.html" . | grep -v 1.2.0   # no stale versions
+git diff --check
+aidc-scan
+```
+
+**Errors encountered & resolution:** Fresh-eyes review found two CRITICAL bugs, both fixed with regression tests: (1) the AI section rendered before `setContext`, so the panel showed the *previous* analysis's numbers (context handoff now happens before `displayResults` in both analysis modes); (2) the summary-output visibility hook targeted a detached node (section content round-trips through a temp container), so the generated summary never became visible — the handler now toggles `display` itself. The review also caught pipeline-shape mismatches (services Map values are entry objects, sovereignty lives at `statistics.uniqueCountries`, subdomains use `ipAddresses`/`primaryService`), a chat system prompt silently dropped on session reuse, a missing engine-ladder runtime fallback, missing `raw.githubusercontent.com` in the SW model-host bypass, and test fixtures that encoded shapes the pipeline never produces — all fixed; fixtures rebuilt from `data-processor.js` shapes with a stale-context regression test.
+
+**Verification:** AI test suite 23/23 and security suite 23/23 pass headlessly; all modified JS files load and instantiate in Chromium; no stale cache-bust versions. Analysis output unchanged with AI modules loaded (engines only run on button click). Real-engine verification (Chrome built-in AI + actual WebGPU model download) requires a capable desktop Chrome — see "Manual verification" below. `logs/` untouched.
+
+**Fresh-eyes review outcomes (all fixed):** (1) CRITICAL — stale context render ordering (above). (2) CRITICAL — invisible summary output (above). (3-5) MAJOR — summary/chat tool collectors misread pipeline shapes; now mirror data-processor + ui-renderer vendor grouping (`getVendorFromService`). (6) MAJOR — chat system prompt silently dropped when a prompt session already existed; sessions recreated on system-prompt mismatch. (7) MAJOR — engine ladder had no runtime fallback: summary tries the next engine on failure, chat falls back to an already-loaded WebLLM model when Chrome fails mid-loop. (8) MAJOR — `AI_MODEL_HOSTS` missed `raw.githubusercontent.com` (WebLLM model libraries) and HF LFS redirect hosts; added. (9) MINOR — fixtures rebuilt from real shapes + controller-order regression test. (10-15) MINOR — "deletable" claim now backed by a real Delete-cached-model button; budget label ordering fixed by (1); `downloading` availability state handled; changelog wording corrected; IndexedDB test asserts the real-DB path when available; download progress reaches 100%.
+
+**Notes / follow-ups:** Model picker UI for the 1B model is deferred (catalog already carries it). WebLLM chat uses a reduced tool set — 360M-class models are unreliable at multi-step tool calling; the UI copy states this. Chrome Prompt API web floor (~148) should be re-verified against current Chrome docs before release. Manual verification steps: (1) Chrome with built-in AI enabled: run analysis → Generate summary → streamed key points; (2) Firefox: Load model button downloads SmolLM2 → summary + basic chat; (3) offline after model cached: summary still works; (4) analysis results identical with AI section removed (compare exports).
+
+---
+
 
 ## 2026-10-15 — Case-insensitive subdomain discovery
 

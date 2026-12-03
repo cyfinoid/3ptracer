@@ -35,6 +35,7 @@ curl -s "https://crt.sh/?q=%25.cyfinoid.com&output=json" | head -50
 - **Response Format:** JSON array
 - **Authentication:** None required
 - **CORS:** Yes
+- **Update 2026-12-03 (Issue #17 TLSA pin verification):** now also used by `verifyTLSAPins()` in `dns-analyzer.js` to positively match DANE TLSA pins: the response's `pubkey_sha256` / `cert_sha256` fields are compared against TLSA association data (selector 1 → `pubkey_sha256`, selector 0 → `cert_sha256`, matching type 1). Verified live for `mox.wisser.se`: both TLSA pins matched exactly. Pin queries use `include_subdomains=false` (single-hostname budget) and follow the `after` cursor for up to 3 pages; truncated listings downgrade mismatches to unverifiable. Per-pin verdicts: ok / revoked / unmatched / unverifiable / unsupported / unavailable (an `expired` verdict exists defensively but the API normally lists only unexpired issuances; `revoked` reflects the API's revocation flag). All matching issuances are evaluated, so key-reuse renewals keep the pin "ok" when a live renewal exists. Only the hostname is sent; no analysis data leaves the device. Per-certificate signature-hash and key-size judgment remains impossible client-side (crt.sh cert-download endpoint `crt.sh/?d=<id>` serves no CORS headers — verified 2026-12-03 — while its JSON API does: `ACAO: *`).
 - **Test Command:**
 ```bash
 curl -s "https://api.certspotter.com/v1/issuances?domain=cyfinoid.com&include_subdomains=true&expand=dns_names" | head -50
@@ -708,7 +709,18 @@ dig A example.com.black.uribl.com
 - **Error:** `Access to fetch has been blocked by CORS policy: Response to preflight request doesn't pass access control check: No 'Access-Control-Allow-Origin' header is present`
 - **Notes:** Free tier available (1,000 requests/day) but requires API key and is CORS-blocked
 
+## On-Device AI (Issues #15/#18) - no external API calls
+
+- **Engines:** Chrome built-in AI (Summarizer API / Prompt API, on-device Gemini Nano) with a WebLLM (WebGPU/WASM) fallback for other browsers.
+- **Data flow:** ALL inference runs in the browser. Analysis data is never sent to any AI provider. No API keys.
+- **External fetches (user-initiated, one-time):**
+  - Chrome built-in AI: Chrome itself downloads Gemini Nano to the browser profile (browser-managed, outside this app's code). Hardware-gated by Chrome; `availability()` may legitimately return `unavailable`.
+  - WebLLM path: the runtime bundle is vendored at `js/vendor/web-llm.esm.js` (lazy-loaded only on user click); model weights (default SmolLM2-360M-Instruct, ~210 MB) are fetched once from `huggingface.co` / `cdn.jsdelivr.net` and stored in the site's origin cache. Hosts are excluded from the service worker cache (`sw.js` AI_MODEL_HOSTS).
+- **Privacy note:** both paths are opt-in, button-driven, and documented in `about.html` (Privacy & Security section).
+- **Integration date:** 2026-12-03
+
 ## Contributing
+
 
 When testing new API sources, please document:
 1. Full API endpoint with example

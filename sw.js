@@ -8,12 +8,16 @@
 // For local development, use: python3 -m http.server 8000
 // Then open: http://localhost:8000
 
-const CACHE_NAME = '3pt-cache-v1.0.3';
+const CACHE_NAME = '3pt-cache-v1.2.0';
+// NOTE: js/vendor/web-llm.esm.js is intentionally NOT precached here - it is
+// lazy-loaded (dynamic import) only when the user opts into the downloadable
+// on-device model (Issue #15). Runtime fetches are still cached by cacheFirst.
 const STATIC_ASSETS = [
     '/',
     '/index.html',
     '/about.html',
     '/css/style.css',
+    '/js/common.js',
     '/js/logger.js',
     '/js/app.js',
     '/js/dns-analyzer.js',
@@ -21,9 +25,26 @@ const STATIC_ASSETS = [
     '/js/data-processor.js',
     '/js/ui-renderer.js',
     '/js/analysis-controller.js',
+    '/js/ai-analyzer.js',
+    '/js/ai-chat.js',
     '/js/export-manager.js',
     '/js/visualizer.js',
     '/js/theme-toggle.js'
+];
+
+// Model-weight / runtime hosts for the on-device AI feature (Issue #15/#18).
+// The service worker must NOT intercept these: multi-hundred-MB responses would
+// be captured by cacheFirst(), fighting the runtime's own cache management.
+const AI_MODEL_HOSTS = [
+    'huggingface.co',
+    'cdn-lfs.huggingface.co',
+    'cdn-lfs-us-1.huggingface.co',
+    'cdn-lfs-eu-1.huggingface.co',
+    'raw.githubusercontent.com',
+    'cdn.jsdelivr.net',
+    'esm.run',
+    'pypi.mlc.ai',
+    'storage.googleapis.com'
 ];
 
 // External CDN resources (cache on first use)
@@ -88,6 +109,12 @@ self.addEventListener('fetch', (event) => {
     if (url.hostname.includes('dns.google') || 
         url.hostname.includes('cloudflare-dns') ||
         url.hostname.includes('dns.quad9')) {
+        return;
+    }
+
+    // Skip AI model weight/runtime hosts (Issue #15) - the WebLLM runtime
+    // manages its own caching; the SW must not capture multi-hundred-MB files.
+    if (AI_MODEL_HOSTS.includes(url.hostname)) {
         return;
     }
 

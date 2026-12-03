@@ -1574,22 +1574,33 @@ class DNSAnalyzer {
                 .filter(Boolean);
         }
 
-        // Extract public key (truncated for display)
-        const publicKeyMatch = cleanData.match(/p=([^;]+)/i);
+        // Extract flags (t= tag) - must happen before the key-strength assessment,
+        // which reports t=y testing mode (Issue #17)
+        const flagsMatch = cleanData.match(/t=([^;]+)/i);
+        if (flagsMatch) info.flags = flagsMatch[1];
+
+        // Extract public key (truncated for display). An empty p= value is a
+        // revoked key (RFC 6376 §3.6.1); a missing p= tag is a malformed record.
+        const publicKeyMatch = cleanData.match(/p=([^;]*)/i);
         if (publicKeyMatch) {
             const fullKey = publicKeyMatch[1];
             info.publicKey = fullKey.length > 50 ? fullKey.substring(0, 50) + '...' : fullKey;
             // Issue #17: assess the cryptographic strength of the signing key
-            info.keyStrength = this.analyzeDKIMKeyStrength(fullKey, info.keyType, info.hashAlgorithms);
+            info.keyStrength = this.analyzeDKIMKeyStrength(fullKey, info.keyType, info.hashAlgorithms, info.flags);
+        } else {
+            // No p= tag at all - malformed record, no key material advertised
+            info.keyStrength = {
+                keyBits: null,
+                algorithm: 'unknown',
+                level: 'malformed',
+                testingMode: false,
+                concerns: ['record has no p= tag - no key material is advertised']
+            };
         }
 
         // Extract service type
         const serviceMatch = cleanData.match(/s=([^;]+)/i);
         if (serviceMatch) info.service = serviceMatch[1];
-
-        // Extract flags
-        const flagsMatch = cleanData.match(/t=([^;]+)/i);
-        if (flagsMatch) info.flags = flagsMatch[1];
 
         // Extract notes
         const notesMatch = cleanData.match(/n=([^;]+)/i);
@@ -1608,13 +1619,15 @@ class DNSAnalyzer {
     /**
      * Assess the cryptographic strength of a DKIM signing key (RFC 6376, RFC 8301).
      * Pure function - no DNS or network access.
-     * @param {string} publicKeyBase64 - Full base64 key material from the p= tag
+     * @param {string} publicKeyBase64 - Full base64 key material from the p= tag ('' = revoked)
      * @param {string|null} keyType - k= tag value (default rsa; ed25519 supported)
      * @param {Array<string>|null} hashAlgorithms - Parsed h= tag values (null = default sha256)
-     * @returns {{keyBits: number|null, algorithm: string, level: string, concerns: Array<string>}}
-     *   level is one of: 'strong' | 'moderate' | 'insufficient' | 'unknown'
+     * @param {string|null} flags - Parsed t= tag value (y = testing mode)
+     * @returns {{keyBits: number|null, algorithm: string, level: string, testingMode: boolean, concerns: Array<string>}}
+     *   level is one of: 'strong' | 'moderate' | 'insufficient' | 'revoked' |
+     *   'malformed' | 'undecodable' | 'unknown-keytype' | 'unknown'
      */
-    analyzeDKIMKeyStrength(publicKeyBase64, keyType = null, hashAlgorithms = null) {
+    analyzeDKIMKeyStrength(publicKeyBase64, keyType = null, hashAlgorithms = null, flags = null) {
         // Sanitize the k= tag: it originates from DNS and is rendered in HTML
         // badges, so strip everything except key-type characters. Tag values are
         // plain tokens per RFC 6376; anything else is malformed input.
@@ -1625,8 +1638,22 @@ class DNSAnalyzer {
             keyBits: null,
             algorithm: sanitizedKeyType || 'unknown',
             level: 'unknown',
+            testingMode: false,
             concerns: []
         };
+
+        // t=y: the domain declares DKIM testing mode - signatures are not enforced
+        if (flags && String(flags).toLowerCase().split(/[:\s]+/).includes('y')) {
+            result.testingMode = true;
+            result.concerns.push('t=y declares DKIM testing mode; receivers do not enforce this policy');
+        }
+
+        // k= other than rsa/ed25519 is not defined by RFC 6376/8463
+        if (result.algorithm !== 'rsa' && result.algorithm !== 'ed25519') {
+            result.level = 'unknown-keytype';
+            result.concerns.push(`unknown key type "${result.algorithm}" (RFC 6376 defines rsa, RFC 8463 adds ed25519)`);
+            return result;
+        }
 
         // Ed25519 (RFC 8463) provides ~128-bit security; no downgrade path exists
         if (result.algorithm === 'ed25519') {
@@ -1635,7 +1662,14 @@ class DNSAnalyzer {
             return result;
         }
 
-        if (!publicKeyBase64 || publicKeyBase64.trim() === '') {
+        if (publicKeyBase64 === '') {
+            // Empty p= revokes the key (RFC 6376 §3.6.1)
+            result.level = 'revoked';
+            result.concerns.push('p= tag is empty - this selector is revoked (RFC 6376 §3.6.1); signatures from it will fail verification');
+            return result;
+        }
+
+        if (!publicKeyBase64) {
             result.concerns.push('p= tag contains no key material');
             return result;
         }
@@ -1644,7 +1678,9 @@ class DNSAnalyzer {
         result.keyBits = keyBits;
 
         if (keyBits === null) {
-            // Unparseable key material - report unknown rather than guessing strength
+            // Undecodable key material - report it instead of passing silently
+            result.level = 'undecodable';
+            result.concerns.push('p= value could not be decoded as DER public key material');
             return result;
         }
 
@@ -3034,7 +3070,7 @@ class DNSAnalyzer {
      * Pure function - parses numeric algorithm fields from raw DNSKEY/DS record data.
      * @param {Array<string>} dnskeyData - Raw DNSKEY record strings ("flags protocol algorithm key")
      * @param {Array<string>} dsData - Raw DS record strings ("key-tag algorithm digest-type digest")
-     * @returns {{algorithms: number[], weak: Array<{algorithm: number, name: string, severity: string, source: string}>, status: 'ok'|'weak'|'critical'}}
+     * @returns {{algorithms: number[], weak: Array<{algorithm: number, name: string, severity: string, source: string}>, digests: number[], weakDigestTypes: Array<{digestType: number, name: string, severity: string}>, status: 'ok'|'weak'|'critical'}}
      */
     assessDNSSECAlgorithms(dnskeyData = [], dsData = []) {
         // RFC 8624: algorithm 1 MUST NOT be used; 3, 5, 6, 7 SHOULD NOT be used
@@ -3045,16 +3081,22 @@ class DNSAnalyzer {
             6: { name: 'DSA-NSEC3-SHA1', severity: 'deprecated' },
             7: { name: 'RSA/SHA-1-NSEC3-SHA1', severity: 'deprecated' }
         };
+        // RFC 4509: DS digest type 1 (SHA-1) is deprecated; type 2 (SHA-256) is required
+        const weakDigestSeverities = {
+            1: { name: 'SHA-1', severity: 'deprecated' }
+        };
 
         const algorithms = [];
         const weak = [];
+        const digests = [];
+        const weakDigestTypes = [];
 
         const assessRecord = (data, source) => {
             if (!data) return;
             const parts = String(data).trim().split(/\s+/);
             // DNSKEY: "flags protocol algorithm key" -> algorithm at index 2
-            // DS:     "key-tag algorithm digest-type digest" -> algorithm at index 1
-            // (matches parseDNSKEYAlgorithm / parseDSAlgorithm)
+            // DS:     "key-tag algorithm digest-type digest" -> algorithm at index 1,
+            //         digest type at index 2 (matches parseDSAlgorithm/parseDSDigestType)
             const algorithmFieldIndex = source === 'DNSKEY' ? 2 : 1;
             const algo = parseInt(parts[algorithmFieldIndex], 10);
             if (!Number.isInteger(algo) || algo < 0) return;
@@ -3063,15 +3105,284 @@ class DNSAnalyzer {
             if (info && !weak.some(w => w.algorithm === algo)) {
                 weak.push({ algorithm: algo, name: info.name, severity: info.severity, source: source });
             }
+            // DS records: also assess the digest type (Issue #17 follow-up)
+            if (source === 'DS') {
+                const digestType = parseInt(parts[2], 10);
+                if (Number.isInteger(digestType) && digestType > 0 && !digests.includes(digestType)) {
+                    digests.push(digestType);
+                    const digestInfo = weakDigestSeverities[digestType];
+                    if (digestInfo && !weakDigestTypes.some(d => d.digestType === digestType)) {
+                        weakDigestTypes.push({ digestType: digestType, name: digestInfo.name, severity: digestInfo.severity });
+                    }
+                }
+            }
         };
 
         (Array.isArray(dnskeyData) ? dnskeyData : []).forEach(d => assessRecord(d, 'DNSKEY'));
         (Array.isArray(dsData) ? dsData : []).forEach(d => assessRecord(d, 'DS'));
 
         const status = weak.some(w => w.severity === 'critical') ? 'critical'
-            : weak.length > 0 ? 'weak' : 'ok';
+            : (weak.length > 0 || weakDigestTypes.length > 0) ? 'weak' : 'ok';
 
-        return { algorithms: algorithms, weak: weak, status: status };
+        return { algorithms: algorithms, weak: weak, digests: digests, weakDigestTypes: weakDigestTypes, status: status };
+    }
+
+    // ==========================================
+    // SSHFP cryptographic strength (Issue #17 follow-up)
+    // ==========================================
+
+    /**
+     * Check SSHFP records for weak cryptographic primitives (RFC 4255, RFC 6594).
+     * Weak when a record uses the DSA algorithm (2) or a SHA-1 fingerprint (1).
+     * Pure detection - the records are parsed, never fetched from outside DNS.
+     * @param {string} domain - Domain to query
+     * @returns {Promise<{domain: string, present: boolean, records: Array, weak: boolean, error: null}>}
+     */
+    async checkSSHFP(domain) {
+        const result = {
+            domain: domain,
+            present: false,
+            records: [],
+            weak: false,
+            error: null
+        };
+
+        try {
+            const sshfpRecords = await this.queryDNS(domain, 'SSHFP');
+            if (sshfpRecords && sshfpRecords.length > 0) {
+                result.present = true;
+                const algorithmNames = { 1: 'RSA', 2: 'DSA', 3: 'ECDSA', 4: 'Ed25519', 6: 'Ed448' };
+                const fingerprintNames = { 1: 'SHA-1', 2: 'SHA-256' };
+
+                for (const record of sshfpRecords) {
+                    const parsed = this.parseSSHFPRecord(record.data);
+                    if (!parsed) continue;
+                    parsed.algorithmName = algorithmNames[parsed.algorithm] || `Algorithm ${parsed.algorithm}`;
+                    parsed.fingerprintTypeName = fingerprintNames[parsed.fingerprintType] || `Fingerprint Type ${parsed.fingerprintType}`;
+                    // DSA is deprecated outright; SHA-1 fingerprints are collision-weak
+                    parsed.weak = parsed.algorithm === 2 || parsed.fingerprintType === 1;
+                    result.records.push(parsed);
+                    if (parsed.weak) result.weak = true;
+                }
+                console.log(`  ${result.weak ? '⚠️' : '✅'} SSHFP: ${result.records.length} record(s), weak: ${result.weak}`);
+            }
+        } catch (error) {
+            result.error = error.message;
+            console.warn(`  ⚠️ SSHFP check failed: ${error.message}`);
+        }
+
+        return result;
+    }
+
+    /**
+     * Parse an SSHFP record: "<algorithm> <fingerprint-type> <fingerprint>".
+     * @param {string} data - Raw SSHFP record data
+     * @returns {Object|null} {algorithm, fingerprintType, fingerprint} or null
+     */
+    parseSSHFPRecord(data) {
+        if (!data) return null;
+        const parts = String(data).trim().split(/\s+/);
+        if (parts.length < 3) return null;
+        const algorithm = parseInt(parts[0], 10);
+        const fingerprintType = parseInt(parts[1], 10);
+        if (!Number.isInteger(algorithm) || !Number.isInteger(fingerprintType)) return null;
+        return { algorithm: algorithm, fingerprintType: fingerprintType, fingerprint: parts.slice(2).join('') };
+    }
+
+    // ==========================================
+    // TLSA pin verification via Certificate Transparency (Issue #17 follow-up)
+    // ==========================================
+
+    /**
+     * Parse TLSA record fields numerically (parseTLSARecord returns labels).
+     * @param {string} data - Raw TLSA record data ("usage selector matchingType data")
+     * @returns {Object|null} {usage, selector, matchingType, hashHex, hashMalformed} or null
+     */
+    parseTLSANumericFields(data) {
+        const parts = (data || '').trim().split(/\s+/);
+        if (parts.length < 4) return null;
+        const usage = parseInt(parts[0], 10);
+        const selector = parseInt(parts[1], 10);
+        const matchingType = parseInt(parts[2], 10);
+        if (!Number.isInteger(usage) || !Number.isInteger(selector) || !Number.isInteger(matchingType)) return null;
+        const hashHex = parts.slice(3).join('').toLowerCase();
+        // Matching 1 must carry a SHA-256 hash (64 hex chars), matching 2 a SHA-512 hash (128)
+        const expectedLen = matchingType === 1 ? 64 : matchingType === 2 ? 128 : 0;
+        const hashMalformed = matchingType === 0
+            ? false
+            : (expectedLen === 0 || !/^[0-9a-f]+$/.test(hashHex) || hashHex.length !== expectedLen);
+        return { usage: usage, selector: selector, matchingType: matchingType, hashHex: hashHex, hashMalformed: hashMalformed };
+    }
+
+    /**
+     * Verify DANE TLSA pins against Certificate Transparency data using the
+     * Cert Spotter issuances API (already integrated for subdomain discovery;
+     * CORS-permitted, no API key, only the hostname is sent). Positive matching
+     * uses the hashes Cert Spotter publishes:
+     *   selector 1 + matching 1 -> pubkey_sha256 (SHA-256 of SPKI)
+     *   selector 0 + matching 1 -> cert_sha256  (SHA-256 of certificate)
+     *
+     * Key-reuse renewals mean ONE pin can legitimately match MULTIPLE
+     * issuances (the same public key re-published across certificate renewals),
+     * so ALL matches are evaluated: the pin is 'ok' if any matching issuance is
+     * live (unexpired, unrevoked) - 'revoked'/'expired' only when no live
+     * match exists. Note the API lists only unexpired issuances, so 'expired'
+     * is a defensive branch (e.g. client clock skew), not a normal outcome.
+     * Other combinations are reported as unsupported/unverifiable rather than
+     * guessed. Returns verdicts only - the controller maps them to findings.
+     * @param {Object} daneResult - Result of checkDANETLSA (records carry host)
+     * @returns {Promise<{attempted: boolean, pins: Array, hostsQueried: number, error: null}>}
+     */
+    async verifyTLSAPins(daneResult) {
+        const result = { attempted: false, pins: [], hostsQueried: 0, error: null };
+        if (!daneResult || !Array.isArray(daneResult.records) || daneResult.records.length === 0) {
+            return result;
+        }
+
+        // Group pins by host so each host is queried once
+        const byHost = new Map();
+        for (const record of daneResult.records) {
+            const fields = this.parseTLSANumericFields(record.data);
+            const host = record.host || daneResult.domain;
+            if (!byHost.has(host)) byHost.set(host, []);
+            byHost.get(host).push({ record: record, fields: fields });
+        }
+
+        const issuanceCache = new Map();
+        result.attempted = true;
+
+        for (const [host, pins] of byHost) {
+            let issuances = null;
+            let truncated = false;
+            let queryFailed = false;
+            if (issuanceCache.has(host)) {
+                ({ issuances, truncated } = issuanceCache.get(host));
+            } else {
+                try {
+                    const listing = await this.queryCertSpotterIssuances(host);
+                    issuances = listing.issuances;
+                    truncated = listing.truncated;
+                    issuanceCache.set(host, { issuances: issuances, truncated: truncated });
+                    result.hostsQueried++;
+                } catch (error) {
+                    queryFailed = true;
+                    result.error = result.error || error.message;
+                    issuanceCache.set(host, { issuances: null, truncated: false, failed: true });
+                    if (window.logger) window.logger.debug('TLSA pin verification query failed:', error);
+                }
+            }
+
+            for (const pin of pins) {
+                const entry = {
+                    host: host,
+                    usage: pin.fields ? pin.fields.usage : null,
+                    selector: pin.fields ? pin.fields.selector : null,
+                    matchingType: pin.fields ? pin.fields.matchingType : null,
+                    verdict: 'unverifiable',
+                    reason: null,
+                    cert: null
+                };
+
+                if (!pin.fields) {
+                    entry.verdict = 'unsupported';
+                    entry.reason = 'record could not be parsed';
+                } else if (queryFailed) {
+                    entry.verdict = 'unavailable';
+                    entry.reason = 'Certificate Transparency lookup failed';
+                } else if (![0, 1, 2, 3].includes(pin.fields.usage)) {
+                    entry.verdict = 'unsupported';
+                    entry.reason = `unknown usage value ${pin.fields.usage}`;
+                } else if (![0, 1].includes(pin.fields.selector)) {
+                    entry.verdict = 'unsupported';
+                    entry.reason = `unknown selector value ${pin.fields.selector}`;
+                } else if (pin.fields.hashMalformed) {
+                    entry.verdict = 'unsupported';
+                    entry.reason = 'association data length does not match the declared matching type';
+                } else if (pin.fields.usage === 0 || pin.fields.usage === 2) {
+                    entry.verdict = 'unverifiable';
+                    entry.reason = 'TA/PKIX-TA pins reference a CA certificate, which cannot be identified per-host in CT logs';
+                } else if (pin.fields.matchingType === 2) {
+                    entry.verdict = 'unsupported';
+                    entry.reason = 'SHA-512 matching - the CT source publishes SHA-256 hashes only';
+                } else if (pin.fields.matchingType !== 1) {
+                    entry.verdict = 'unsupported';
+                    entry.reason = 'unhashed matching type';
+                } else {
+                    const hashField = pin.fields.selector === 1 ? 'pubkey_sha256' : 'cert_sha256';
+                    const matches = (issuances || []).filter(iss =>
+                        typeof iss[hashField] === 'string' && iss[hashField].toLowerCase() === pin.fields.hashHex);
+                    if (matches.length === 0) {
+                        entry.verdict = truncated ? 'unverifiable' : ((issuances && issuances.length > 0) ? 'unmatched' : 'unverifiable');
+                        entry.reason = truncated
+                            ? 'CT listing was truncated before a match could be checked'
+                            : ((issuances && issuances.length > 0)
+                                ? 'no CT certificate for this host hashes to the pin - possible certificate rotation mismatch'
+                                : 'no CT certificates found for this host (internal/private CA pins cannot be verified)');
+                    } else {
+                        // Key reuse across renewals: pick the newest live match if any exists
+                        const now = new Date();
+                        const withMeta = matches.map(m => ({
+                            issuance: m,
+                            notAfter: m.not_after ? new Date(m.not_after) : null,
+                            revoked: !!m.revoked,
+                            expired: m.not_after ? new Date(m.not_after) < now : false
+                        })).sort((a, b) => (b.notAfter?.getTime() || 0) - (a.notAfter?.getTime() || 0));
+                        const live = withMeta.find(m => !m.revoked && !m.expired);
+                        const chosen = live || withMeta[0];
+                        entry.cert = {
+                            notBefore: chosen.issuance.not_before || null,
+                            notAfter: chosen.issuance.not_after || null,
+                            revoked: chosen.revoked,
+                            dnsNames: Array.isArray(chosen.issuance.dns_names) ? chosen.issuance.dns_names.slice(0, 5) : []
+                        };
+                        if (live) {
+                            entry.verdict = 'ok';
+                        } else if (withMeta.every(m => m.revoked)) {
+                            entry.verdict = 'revoked';
+                            entry.reason = 'every CT certificate matching this pin is revoked';
+                        } else {
+                            entry.verdict = 'expired';
+                            entry.reason = 'defensive branch: the CT source normally lists only unexpired certificates';
+                        }
+                    }
+                }
+                result.pins.push(entry);
+            }
+        }
+
+        return result;
+    }
+
+    /**
+     * Query Cert Spotter issuances for a host (same API as subdomain discovery,
+     * but single-hostname: include_subdomains=false preserves the higher free
+     * rate-limit budget - pins are exact hosts). Follows the `after` cursor for
+     * a bounded number of pages so CT-heavy hosts are not silently truncated.
+     * @param {string} host - Hostname to query
+     * @returns {Promise<{issuances: Array, truncated: boolean}>}
+     */
+    async queryCertSpotterIssuances(host) {
+        const issuances = [];
+        let after = null;
+        const maxPages = 3;
+
+        for (let page = 0; page < maxPages; page++) {
+            let url = `https://api.certspotter.com/v1/issuances?domain=${encodeURIComponent(host)}&include_subdomains=false&expand=dns_names`;
+            if (after) url += `&after=${encodeURIComponent(after)}`;
+            const response = await fetch(url, { method: 'GET', headers: { 'Accept': 'application/json' } });
+            if (!response.ok) {
+                throw new Error(`Cert Spotter query failed: ${response.status}`);
+            }
+            const data = await response.json();
+            if (!Array.isArray(data)) break;
+            issuances.push(...data);
+            if (data.length < 50 || data.length === 0) {
+                return { issuances: issuances, truncated: false };
+            }
+            after = data[data.length - 1].id;
+        }
+
+        return { issuances: issuances, truncated: true };
     }
 
     // ==========================================

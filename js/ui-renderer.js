@@ -261,6 +261,90 @@ class UIRenderer {
         this.displayCollapsibleSection('Historical Records', () => {
             this.displayHistoricalRecords(processedData.historicalRecords);
         }, false, processedData.historicalRecords?.length || 0);
+
+        // Issue #15/#18: On-device AI Assistant (deterministic summary, AI
+        // summary, chat). Guarded on !isProgressive - the progressive path
+        // re-renders per batch and must not restart AI generation per batch.
+        if (!isProgressive && window.aiAnalyzer && typeof window.aiAnalyzer.buildDeterministicSummary === 'function') {
+            this.displayCollapsibleSection('AI Assistant (On-Device)', () => {
+                this.displayAIAssistant(processedData, securityResults);
+            }, false);
+        }
+    }
+
+    // Issue #15/#18: Render the on-device AI Assistant section.
+    // Deterministic summary is computed locally (no model); the AI summary and
+    // chat are opt-in button-driven flows handled by ai-analyzer.js / ai-chat.js.
+    displayAIAssistant(processedData, securityResults) {
+        if (!this.dynamicContainer) return;
+
+        const summary = window.aiAnalyzer.buildDeterministicSummary();
+        const escape = (value) => window.CommonUtils.escapeHtml(String(value ?? ''));
+
+        // Deterministic summary rows (no AI - same input, same output)
+        const summaryRows = [];
+        if (summary) {
+            summaryRows.push(`Subdomains discovered: <strong>${escape(summary.totalSubdomains)}</strong>`);
+            summaryRows.push(`Third-party services: <strong>${escape(summary.totalServices)}</strong>`);
+            if (summary.topVendors.length > 0) {
+                summaryRows.push(`Top vendors: ${summary.topVendors.map(v => `${escape(v.vendor)} (${escape(v.count)})`).join(', ')}`);
+            }
+            summaryRows.push(`Security issues: high <strong>${escape(summary.riskCounts.high)}</strong>, medium <strong>${escape(summary.riskCounts.medium)}</strong>, low <strong>${escape(summary.riskCounts.low)}</strong>`);
+            summaryRows.push(`DNSSEC: ${escape(summary.dnssecStatus || 'unknown')} · DANE: ${summary.daneEnabled ? 'enabled' : 'not configured'} · MTA-STS: ${summary.mtaStsEnabled ? 'enabled' : 'not configured'} · SPF: ${summary.spfPresent ? 'present' : 'missing'}`);
+            if (summary.sovereigntyCountries !== null) {
+                summaryRows.push(`Infrastructure spread over <strong>${escape(summary.sovereigntyCountries)}</strong> countries`);
+            }
+        } else {
+            summaryRows.push('Run an analysis to populate the summary.');
+        }
+
+        this.dynamicContainer.innerHTML += `
+            <div style="padding: 15px; background: var(--bg-tertiary); border-radius: 8px; border: 1px solid var(--border-color);">
+                <h4 style="margin-top: 0; color: var(--text-primary);">🤖 On-Device AI Assistant</h4>
+                <p style="font-size: 0.85em; color: var(--text-secondary); margin-bottom: 10px;">
+                    Runs entirely in your browser (Chrome built-in AI, or a small model you download once). Your analysis data never leaves this device.
+                </p>
+
+                <div style="padding: 10px; background: var(--card-bg); border-radius: 6px; border-left: 4px solid var(--accent-blue);">
+                    <div style="font-weight: 600; color: var(--text-primary); margin-bottom: 6px;">Exposure Summary (deterministic, no AI)</div>
+                    <ul style="margin: 0; padding-left: 18px; color: var(--text-secondary); font-size: 0.9em;">
+                        ${summaryRows.map(row => `<li style="margin: 2px 0;">${row}</li>`).join('')}
+                    </ul>
+                </div>
+
+                <div style="margin-top: 12px;">
+                    <button id="aiSummaryButton" onclick="window.aiAnalyzer.handleGenerateSummaryClick()"
+                        style="padding: 8px 14px; border: none; border-radius: 6px; cursor: pointer; background: var(--accent-blue); color: #fff; font-weight: 600;">
+                        ✨ Generate on-device AI summary
+                    </button>
+                    <button id="aiModelButton" onclick="window.aiAnalyzer.handleLoadModelClick()"
+                        style="padding: 8px 14px; margin-left: 8px; border: 1px solid var(--border-color); border-radius: 6px; cursor: pointer; background: var(--card-bg); color: var(--text-primary);">
+                        ⬇ Load on-device model (~210 MB)
+                    </button>
+                    <button id="aiModelDeleteButton" onclick="window.aiAnalyzer.handleDeleteModelClick()"
+                        style="padding: 8px 14px; margin-left: 8px; border: 1px solid var(--border-color); border-radius: 6px; cursor: pointer; background: var(--card-bg); color: var(--text-secondary);">
+                        🗑 Delete cached model
+                    </button>
+                    <div id="aiSummaryStatus" style="margin-top: 8px; font-size: 0.85em; color: var(--text-secondary);"></div>
+                    <div id="aiModelStatus" style="margin-top: 4px; font-size: 0.85em; color: var(--text-secondary);"></div>
+                    <div id="aiSummaryOutput" style="margin-top: 8px; padding: 10px; background: var(--card-bg); border: 1px solid var(--border-color); border-radius: 6px; color: var(--text-primary); white-space: pre-wrap; font-size: 0.9em; display: none;"></div>
+                </div>
+                <div style="margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border-color);">
+                    <div style="font-weight: 600; color: var(--text-primary); margin-bottom: 6px;">💬 Ask about this analysis
+                        <span id="aiChatBudget" style="font-weight: 400; font-size: 0.8em; color: var(--text-secondary); margin-left: 8px;">DNS lookups left in budget: ${window.aiChat ? window.aiChat.dnsBudget : 0}</span>
+                    </div>
+                    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                        <input id="aiChatInput" type="text" placeholder="e.g. Which vendor hosts the most subdomains?"
+                            onkeydown="if(event.key==='Enter'&&window.aiChat)window.aiChat.handleSend()"
+                            style="flex: 1; min-width: 220px; padding: 8px 10px; border: 1px solid var(--border-color); border-radius: 6px; background: var(--card-bg); color: var(--text-primary);" />
+                        <button id="aiChatSend" onclick="window.aiChat && window.aiChat.handleSend()"
+                            style="padding: 8px 14px; border: none; border-radius: 6px; cursor: pointer; background: var(--accent-blue); color: #fff; font-weight: 600;">
+                            Ask
+                        </button>
+                    </div>
+                <div id="aiChatLog" style="margin-top: 8px; max-height: 320px; overflow-y: auto;"></div>
+                </div>
+            </div>`;
     }
 
     // Display statistics based on analysis mode
@@ -1384,6 +1468,35 @@ class UIRenderer {
                 </div>`;
         }
 
+        // Issue #17: TLSA pin verification summary (via Certificate Transparency)
+        if (dane.pinVerification) {
+            const pins = dane.pinVerification.pins || [];
+            const okCount = pins.filter(p => p.verdict === 'ok').length;
+            const badPins = pins.filter(p => ['expired', 'revoked', 'unmatched'].includes(p.verdict));
+            const allUnavailable = pins.length > 0 && pins.every(p => p.verdict === 'unavailable');
+            if (allUnavailable) {
+                html += `
+                    <div style="margin-top: 10px; font-size: 0.8em; color: var(--text-secondary);">
+                        🔎 TLSA pin verification unavailable (Certificate Transparency lookup failed)
+                    </div>`;
+            } else {
+                const verdictColors = { expired: 'var(--accent-red)', revoked: 'var(--accent-yellow)', unmatched: 'var(--accent-yellow)' };
+                let verificationHtml = `${okCount}/${pins.length} pins matched via Certificate Transparency`;
+                for (const pin of badPins) {
+                    const label = pin.verdict === 'expired' ? 'expired certificate' : pin.verdict === 'revoked' ? 'revoked certificate' : 'pin mismatch';
+                    verificationHtml += `<br>⚠️ ${window.CommonUtils.escapeHtml(pin.host)}: ${label}`;
+                }
+                const someUnavailable = pins.some(p => p.verdict === 'unavailable');
+                if (someUnavailable) {
+                    verificationHtml += `<br>${pins.filter(p => p.verdict === 'unavailable').length} pin(s) could not be checked (lookup failed)`;
+                }
+                html += `
+                    <div style="margin-top: 10px; font-size: 0.8em; color: ${badPins.length > 0 ? 'var(--accent-yellow)' : 'var(--text-secondary)'};">
+                        🔎 TLSA pin verification: ${verificationHtml}
+                    </div>`;
+            }
+        }
+
         html += '</div>';
         
         if (!dane.enabled) {
@@ -1535,9 +1648,9 @@ class UIRenderer {
                 const icon = categoryIcons[firstIssue.category] || '🔍';
                 
                 // Create group title
-                let groupTitle = firstIssue.description;
+                let groupTitle = window.CommonUtils.escapeHtml(firstIssue.description);
                 if (firstIssue.type === 'exposed_cloud_service' && firstIssue.service) {
-                    groupTitle = `Potential exposed cloud services: ${firstIssue.service}`;
+                    groupTitle = `Potential exposed cloud services: ${window.CommonUtils.escapeHtml(firstIssue.service)}`;
                 }
                 
                 const groupId = `sec_${groupKey}_${Math.random().toString(36).substr(2, 9)}`;

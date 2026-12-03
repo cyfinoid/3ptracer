@@ -282,8 +282,17 @@ class AnalysisController {
             this.uiRenderer.updateProgress(100, `Quick + Email checks complete in ${elapsed}s`);
             processedData.scanTime = elapsed;
             if (processedData.stats) processedData.stats.scanTime = elapsed;
+            // Issue #15/#18: hand results to the on-device AI modules BEFORE
+            // rendering - the AI section reads this context at render time, so
+            // handing it over afterwards would show the previous analysis.
+            if (window.aiAnalyzer) {
+                window.aiAnalyzer.setContext(processedData, securityResults, this.getInterestingFindings(processedData));
+            }
+            if (window.aiChat) {
+                window.aiChat.setContext(processedData, securityResults, this.dnsAnalyzer);
+            }
             this.displayResults(processedData, securityResults);
-            
+
             // Enable export
             if (window.exportManager) {
                 const interestingFindings = this.getInterestingFindings(processedData);
@@ -348,8 +357,17 @@ class AnalysisController {
             this.uiRenderer.updateProgress(100, `Analysis complete in ${elapsed}s`);
             processedData.scanTime = elapsed;
             if (processedData.stats) processedData.stats.scanTime = elapsed;
+            // Issue #15/#18: hand results to the on-device AI modules BEFORE
+            // rendering - the AI section reads this context at render time, so
+            // handing it over afterwards would show the previous analysis.
+            if (window.aiAnalyzer) {
+                window.aiAnalyzer.setContext(processedData, securityResults, this.getInterestingFindings(processedData));
+            }
+            if (window.aiChat) {
+                window.aiChat.setContext(processedData, securityResults, this.dnsAnalyzer);
+            }
             this.displayResults(processedData, securityResults);
-            
+
             // Enable export functionality with enhanced data
             console.log('🔍 Checking export manager availability:', !!window.exportManager);
             if (window.exportManager) {
@@ -666,7 +684,37 @@ class AnalysisController {
             if (auditedSelectors.has(selector)) continue;
             auditedSelectors.add(selector);
 
-            if (strength.level === 'insufficient') {
+            // Issue #17 (PR #19 parity): revoked / malformed / undecodable keys,
+            // unknown key types and weak/short keys all produce findings.
+            if (strength.level === 'revoked') {
+                securityResults.emailIssues.push({
+                    type: 'DKIM Key Revoked',
+                    risk: 'medium',
+                    description: `DKIM selector '${selector}' has an empty p= tag (revoked key, RFC 6376 §3.6.1). Signatures from this selector will fail verification - typically this means the key was rotated or the service was decommissioned.`,
+                    recommendation: `Remove the revoked DKIM record for selector '${selector}' if the service is gone, or republish a valid key if it is still in use.`
+                });
+            } else if (strength.level === 'malformed') {
+                securityResults.emailIssues.push({
+                    type: 'DKIM Record Malformed',
+                    risk: 'low',
+                    description: `DKIM selector '${selector}' publishes a record without a p= tag - no key material is advertised, so the selector cannot work.`,
+                    recommendation: `Fix or remove the broken DKIM record for selector '${selector}'.`
+                });
+            } else if (strength.level === 'undecodable') {
+                securityResults.emailIssues.push({
+                    type: 'DKIM Key Unparseable',
+                    risk: 'low',
+                    description: `DKIM selector '${selector}' publishes key material that could not be decoded as a DER public key. The selector likely does not work.`,
+                    recommendation: `Republish the DKIM record for selector '${selector}' with a valid public key.`
+                });
+            } else if (strength.level === 'unknown-keytype') {
+                securityResults.emailIssues.push({
+                    type: 'Unknown DKIM Key Type',
+                    risk: 'low',
+                    description: `DKIM selector '${selector}' declares an unrecognized key type: ${strength.concerns[0] || strength.algorithm}.`,
+                    recommendation: `Use k=rsa (RFC 6376) or k=ed25519 (RFC 8463) for DKIM selector '${selector}'.`
+                });
+            } else if (strength.level === 'insufficient') {
                 securityResults.emailIssues.push({
                     type: 'Weak DKIM Signing Key',
                     risk: 'high',
@@ -679,6 +727,16 @@ class AnalysisController {
                     risk: 'medium',
                     description: `DKIM selector '${selector}' uses a ${strength.keyBits}-bit RSA key. ${strength.concerns[0] || '1024-bit RSA is deprecated for DKIM (RFC 8301).'}`,
                     recommendation: `Generate a new 2048-bit RSA or Ed25519 key for DKIM selector '${selector}'.`
+                });
+            }
+
+            // t=y: testing mode is not enforced by receivers (Issue #17, PR #19 parity)
+            if (strength.testingMode) {
+                securityResults.emailIssues.push({
+                    type: 'DKIM Testing Mode',
+                    risk: 'low',
+                    description: `DKIM selector '${selector}': ${strength.concerns.find(c => c.includes('t=y')) || 't=y declares DKIM testing mode; receivers do not enforce this policy.'}.`,
+                    recommendation: `If DKIM for selector '${selector}' works as intended, remove t=y from the record.`
                 });
             }
 
@@ -710,7 +768,9 @@ class AnalysisController {
             smtpTlsReporting: null,  // H7: SMTP TLS Reporting
             dnssec: null,            // M1: DNSSEC Validation
             danglingNS: null,        // M6: Dangling NS Record Detection
-            daneTLSA: null           // L10: DANE/TLSA Record Checking
+            daneTLSA: null,          // L10: DANE/TLSA Record Checking
+            tlsaVerification: null,  // Issue #17 follow-up: TLSA pin verification via CT
+            sshfp: null              // Issue #17 follow-up: SSHFP weak crypto
         };
 
         // H1: Perform SPF Include Chain Analysis
@@ -836,6 +896,26 @@ class AnalysisController {
             // Issue #17: check DKIM key strength (weak RSA keys, SHA-1 hash tags)
             this.auditDKIMKeyStrength(mainDomainResults?.records?.DKIM || [], securityResults);
 
+            // Issue #17 follow-up: SSHFP weak cryptography (DSA / SHA-1 fingerprints)
+            this.uiRenderer.updateProgress(89, 'Checking SSHFP records...');
+            try {
+                securityResults.sshfp = await this.dnsAnalyzer.checkSSHFP(mainDomainResults.domain);
+                if (securityResults.sshfp?.weak) {
+                    const weakDescriptions = securityResults.sshfp.records
+                        .filter(r => r.weak)
+                        .map(r => `${r.algorithmName} algorithm with ${r.fingerprintTypeName} fingerprint`)
+                        .join('; ');
+                    securityResults.dnsIssues.push({
+                        type: 'Weak SSHFP Cryptography',
+                        risk: 'medium',
+                        description: `SSHFP records use weak cryptographic primitives: ${weakDescriptions}. DSA is deprecated (RFC 6594) and SHA-1 fingerprints are collision-weak, weakening SSH host verification.`,
+                        recommendation: 'Replace weak SSHFP records with ECDSA or Ed25519 algorithm records using SHA-256 fingerprints (RFC 6594).'
+                    });
+                }
+            } catch (error) {
+                console.warn('SSHFP check failed:', error.message);
+            }
+
             // M6: Check for dangling NS records
             this.uiRenderer.updateProgress(89, 'Checking for dangling NS records...');
             try {
@@ -874,17 +954,56 @@ class AnalysisController {
             } catch (error) {
                 console.warn('DANE/TLSA check failed:', error.message);
             }
+
+            // Issue #17 follow-up: verify TLSA pins against CT data (Cert Spotter)
+            try {
+                if (securityResults.daneTLSA?.enabled) {
+                    securityResults.tlsaVerification = await this.dnsAnalyzer.verifyTLSAPins(securityResults.daneTLSA);
+                    // Attach to the dane result so the DANE card can render it
+                    securityResults.daneTLSA.pinVerification = securityResults.tlsaVerification;
+                    for (const pin of (securityResults.tlsaVerification?.pins || [])) {
+                        if (pin.verdict === 'expired') {
+                            securityResults.dnsIssues.push({
+                                type: 'Expired DANE Certificate',
+                                risk: 'high',
+                                description: `The TLSA pin for ${pin.host} matches a certificate that expired on ${pin.cert?.notAfter || 'an unknown date'}. DANE-aware senders will reject TLS connections to this service.`,
+                                recommendation: `Publish a new TLSA record for ${pin.host} matching the current certificate, or renew the certificate.`
+                            });
+                        } else if (pin.verdict === 'revoked') {
+                            securityResults.dnsIssues.push({
+                                type: 'Revoked DANE Certificate',
+                                risk: 'medium',
+                                description: `The TLSA pin for ${pin.host} matches a revoked certificate. Revoked certificates should not be trusted for DANE validation.`,
+                                recommendation: `Replace the TLSA record for ${pin.host} with one matching the current, non-revoked certificate.`
+                            });
+                        } else if (pin.verdict === 'unmatched') {
+                            securityResults.dnsIssues.push({
+                                type: 'DANE Pin Mismatch',
+                                risk: 'medium',
+                                description: `The TLSA record for ${pin.host} does not match any Certificate Transparency certificate for that host. This usually means the certificate was rotated without updating the TLSA record, which breaks DANE validation.`,
+                                recommendation: `Re-publish the TLSA record for ${pin.host} to match the currently deployed certificate (or verify this pin uses an internal CA, which cannot be checked against CT).`
+                            });
+                        }
+                        // 'ok', 'unverifiable', 'unsupported', 'unavailable' stay informational
+                    }
+                }
+            } catch (error) {
+                console.warn('TLSA pin verification failed:', error.message);
+            }
         }
 
         if (mainDomainResults?.records) {
             // DNS security issues
-            securityResults.dnsIssues = this.serviceDetector.detectDNSSecurityIssues(mainDomainResults.records);
+            // push() not assign() - the arrays already contain findings pushed
+            // earlier in this method (SPF chain, MTA-STS, DNSSEC, DKIM crypto);
+            // assigning here silently discarded them (found via PR #19 review).
+            securityResults.dnsIssues.push(...this.serviceDetector.detectDNSSecurityIssues(mainDomainResults.records));
             if (window.logger) {
                 window.logger.debugJSON('DNS security issues:', securityResults.dnsIssues);
             }
             
             // Email security issues
-            securityResults.emailIssues = this.serviceDetector.detectEmailSecurityIssues(mainDomainResults.records);
+            securityResults.emailIssues.push(...this.serviceDetector.detectEmailSecurityIssues(mainDomainResults.records));
             if (window.logger) {
                 window.logger.debugJSON('Email security issues:', securityResults.emailIssues);
             }

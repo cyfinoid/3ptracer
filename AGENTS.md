@@ -461,8 +461,8 @@ If you modify the file structure, update:
 - Removed duplicate `createSubdomainLink()` method in ui-renderer.js
 - Removed ~300 lines of dead code
 
-### Files Currently in Use (as of v1.1.3)
-**JavaScript (11 files):**
+### Files Currently in Use (as of v1.2.0)
+**JavaScript (13 files):**
 1. common.js
 2. logger.js
 3. app.js
@@ -471,9 +471,14 @@ If you modify the file structure, update:
 6. data-processor.js
 7. ui-renderer.js
 8. analysis-controller.js
-9. export-manager.js
-10. visualizer.js
-11. theme-toggle.js
+9. ai-analyzer.js
+10. ai-chat.js
+11. export-manager.js
+12. visualizer.js
+13. theme-toggle.js
+
+**Vendored runtime (lazy-loaded, not precached):**
+- js/vendor/web-llm.esm.js (on-device AI fallback engine, Issue #15)
 
 **CSS (1 file):**
 - style.css

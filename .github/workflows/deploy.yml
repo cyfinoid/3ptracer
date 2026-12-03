@@ -81,10 +81,14 @@ jobs:
           cp js/data-processor.js _site/js/
           cp js/ui-renderer.js _site/js/
           cp js/analysis-controller.js _site/js/
+          cp js/ai-analyzer.js _site/js/
+          cp js/ai-chat.js _site/js/
           cp js/export-manager.js _site/js/
           cp js/visualizer.js _site/js/
           cp js/theme-toggle.js _site/js/
-          echo "✅ Copied 11 JavaScript files"
+          mkdir -p _site/js/vendor
+          cp js/vendor/web-llm.esm.js _site/js/vendor/
+          echo "✅ Copied 13 JavaScript files (+1 lazy-loaded vendor bundle)"
           
           # PWA files (L3)
           cp manifest.json _site/
@@ -125,6 +129,9 @@ jobs:
             "js/data-processor.js"
             "js/ui-renderer.js"
             "js/analysis-controller.js"
+            "js/ai-analyzer.js"
+            "js/ai-chat.js"
+            "js/vendor/web-llm.esm.js"
             "js/export-manager.js"
             "js/visualizer.js"
             "js/theme-toggle.js"
