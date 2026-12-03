@@ -262,21 +262,22 @@ class UIRenderer {
             this.displayHistoricalRecords(processedData.historicalRecords);
         }, false, processedData.historicalRecords?.length || 0);
 
-        // Issue #15/#18: On-device AI Assistant (deterministic summary, AI
-        // summary, chat). Guarded on !isProgressive - the progressive path
-        // re-renders per batch and must not restart AI generation per batch.
-        if (!isProgressive && window.aiAnalyzer && typeof window.aiAnalyzer.buildDeterministicSummary === 'function') {
-            this.displayCollapsibleSection('AI Assistant (On-Device)', () => {
-                this.displayAIAssistant(processedData, securityResults);
-            }, false);
+        // Issue #15/#18 (UI rework): the AI Assistant moved out of the report
+        // into a dedicated sidebar (index.html #aiSidebar). Only the sidebar's
+        // deterministic summary is refreshed here; the progressive path skips
+        // it - it re-renders per batch and must not restart AI generation.
+        if (!isProgressive) {
+            this.updateAISidebar();
         }
     }
 
-    // Issue #15/#18: Render the on-device AI Assistant section.
-    // Deterministic summary is computed locally (no model); the AI summary and
-    // chat are opt-in button-driven flows handled by ai-analyzer.js / ai-chat.js.
-    displayAIAssistant(processedData, securityResults) {
-        if (!this.dynamicContainer) return;
+    // Issue #15/#18: Refresh the AI sidebar's deterministic summary block from
+    // the current AIAnalyzer context. The summary is computed locally (no
+    // model); AI summary and chat are opt-in flows in ai-analyzer.js/ai-chat.js.
+    updateAISidebar() {
+        const listEl = document.getElementById('aiSummaryList');
+        const statusEl = document.getElementById('aiSidebarStatus');
+        if (!listEl || !window.aiAnalyzer || typeof window.aiAnalyzer.buildDeterministicSummary !== 'function') return;
 
         const summary = window.aiAnalyzer.buildDeterministicSummary();
         const escape = (value) => window.CommonUtils.escapeHtml(String(value ?? ''));
@@ -294,57 +295,28 @@ class UIRenderer {
             if (summary.sovereigntyCountries !== null) {
                 summaryRows.push(`Infrastructure spread over <strong>${escape(summary.sovereigntyCountries)}</strong> countries`);
             }
+            if (statusEl) statusEl.textContent = `Context: ${summary.domain || 'unknown domain'} — your data stays on this device.`;
         } else {
             summaryRows.push('Run an analysis to populate the summary.');
         }
 
-        this.dynamicContainer.innerHTML += `
-            <div style="padding: 15px; background: var(--bg-tertiary); border-radius: 8px; border: 1px solid var(--border-color);">
-                <h4 style="margin-top: 0; color: var(--text-primary);">🤖 On-Device AI Assistant</h4>
-                <p style="font-size: 0.85em; color: var(--text-secondary); margin-bottom: 10px;">
-                    Runs entirely in your browser (Chrome built-in AI, or a small model you download once). Your analysis data never leaves this device.
-                </p>
+        listEl.innerHTML = summaryRows.map(row => `<li style="margin: 2px 0;">${row}</li>`).join('');
+    }
 
-                <div style="padding: 10px; background: var(--card-bg); border-radius: 6px; border-left: 4px solid var(--accent-blue);">
-                    <div style="font-weight: 600; color: var(--text-primary); margin-bottom: 6px;">Exposure Summary (deterministic, no AI)</div>
-                    <ul style="margin: 0; padding-left: 18px; color: var(--text-secondary); font-size: 0.9em;">
-                        ${summaryRows.map(row => `<li style="margin: 2px 0;">${row}</li>`).join('')}
-                    </ul>
-                </div>
-
-                <div style="margin-top: 12px;">
-                    <button id="aiSummaryButton" onclick="window.aiAnalyzer.handleGenerateSummaryClick()"
-                        style="padding: 8px 14px; border: none; border-radius: 6px; cursor: pointer; background: var(--accent-blue); color: #fff; font-weight: 600;">
-                        ✨ Generate on-device AI summary
-                    </button>
-                    <button id="aiModelButton" onclick="window.aiAnalyzer.handleLoadModelClick()"
-                        style="padding: 8px 14px; margin-left: 8px; border: 1px solid var(--border-color); border-radius: 6px; cursor: pointer; background: var(--card-bg); color: var(--text-primary);">
-                        ⬇ Load on-device model (~210 MB)
-                    </button>
-                    <button id="aiModelDeleteButton" onclick="window.aiAnalyzer.handleDeleteModelClick()"
-                        style="padding: 8px 14px; margin-left: 8px; border: 1px solid var(--border-color); border-radius: 6px; cursor: pointer; background: var(--card-bg); color: var(--text-secondary);">
-                        🗑 Delete cached model
-                    </button>
-                    <div id="aiSummaryStatus" style="margin-top: 8px; font-size: 0.85em; color: var(--text-secondary);"></div>
-                    <div id="aiModelStatus" style="margin-top: 4px; font-size: 0.85em; color: var(--text-secondary);"></div>
-                    <div id="aiSummaryOutput" style="margin-top: 8px; padding: 10px; background: var(--card-bg); border: 1px solid var(--border-color); border-radius: 6px; color: var(--text-primary); white-space: pre-wrap; font-size: 0.9em; display: none;"></div>
-                </div>
-                <div style="margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border-color);">
-                    <div style="font-weight: 600; color: var(--text-primary); margin-bottom: 6px;">💬 Ask about this analysis
-                        <span id="aiChatBudget" style="font-weight: 400; font-size: 0.8em; color: var(--text-secondary); margin-left: 8px;">DNS lookups left in budget: ${window.aiChat ? window.aiChat.dnsBudget : 0}</span>
-                    </div>
-                    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-                        <input id="aiChatInput" type="text" placeholder="e.g. Which vendor hosts the most subdomains?"
-                            onkeydown="if(event.key==='Enter'&&window.aiChat)window.aiChat.handleSend()"
-                            style="flex: 1; min-width: 220px; padding: 8px 10px; border: 1px solid var(--border-color); border-radius: 6px; background: var(--card-bg); color: var(--text-primary);" />
-                        <button id="aiChatSend" onclick="window.aiChat && window.aiChat.handleSend()"
-                            style="padding: 8px 14px; border: none; border-radius: 6px; cursor: pointer; background: var(--accent-blue); color: #fff; font-weight: 600;">
-                            Ask
-                        </button>
-                    </div>
-                <div id="aiChatLog" style="margin-top: 8px; max-height: 320px; overflow-y: auto;"></div>
-                </div>
-            </div>`;
+    /**
+     * Show an info banner above the results when a stored analysis was
+     * restored from IndexedDB on page load.
+     * @param {string} domain - Restored domain
+     * @param {string} analyzedAt - ISO timestamp of the stored analysis
+     */
+    showRestoredBanner(domain, analyzedAt) {
+        if (!this.dynamicContainer) return;
+        const banner = document.createElement('div');
+        banner.className = 'restored-banner';
+        banner.style.cssText = 'padding: 10px 14px; margin-bottom: 12px; background: var(--bg-tertiary); border: 1px solid var(--border-color); border-left: 4px solid var(--accent-blue); border-radius: 8px; color: var(--text-secondary); font-size: 0.85em;';
+        const analyzedLabel = analyzedAt ? new Date(analyzedAt).toLocaleString() : 'an earlier time';
+        banner.textContent = `ℹ️ Restored your last analysis of ${domain || 'unknown domain'} (from ${analyzedLabel}) from this browser's storage. Run a new analysis to refresh the data.`;
+        this.dynamicContainer.prepend(banner);
     }
 
     // Display statistics based on analysis mode
@@ -2590,20 +2562,10 @@ class UIRenderer {
         const sectionId = 'rawDNSContent';
         const itemCountText = ` (${rawRecords.length})`;
         
-        // Build table content
-        let tableRows = '';
-        rawRecords.forEach(record => {
-            tableRows += `
-                <tr style="border-bottom: 1px solid var(--border-color);">
-                    <td style="padding: 12px 8px; color: var(--text-primary); word-break: break-all; font-family: monospace;">${window.CommonUtils.escapeHtml(record.host)}</td>
-                    <td style="padding: 12px 8px; color: var(--text-secondary); font-size: 0.9rem; font-family: monospace;">${window.CommonUtils.escapeHtml(record.ttl)}</td>
-                    <td style="padding: 12px 8px; color: var(--text-primary); font-weight: 600; font-family: monospace;">${window.CommonUtils.escapeHtml(record.type)}</td>
-                    <td style="padding: 12px 8px; color: var(--text-secondary); word-break: break-word; font-family: monospace; font-size: 0.9rem;">${window.CommonUtils.escapeHtml(record.data)}</td>
-                </tr>
-            `;
-        });
-        
-        // Match the exact structure from createCollapsibleSection
+        // Match the exact structure from createCollapsibleSection. The static
+        // shell goes through a template element; the (DNS-sourced, untrusted)
+        // record values are then added as textContent table cells - they never
+        // pass through an HTML sink.
         const sectionHTML = `
             <div id="rawDNSWrapper" class="collapsible-section">
                 <div class="section-header" onclick="toggleSection('${sectionId}')">
@@ -2623,17 +2585,36 @@ class UIRenderer {
                                     <th style="padding: 12px 8px; text-align: left; font-weight: 600; color: var(--text-primary); border-bottom: 2px solid var(--border-color);">Record Data</th>
                                 </tr>
                             </thead>
-                            <tbody>
-                                ${tableRows}
-                            </tbody>
+                            <tbody></tbody>
                         </table>
                     </div>
                 </div>
             </div>
         `;
         
+        const template = document.createElement('template');
+        template.innerHTML = sectionHTML;
+        const tbody = template.content.querySelector('tbody');
+        const cellStyles = [
+            'padding: 12px 8px; color: var(--text-primary); word-break: break-all; font-family: monospace;',
+            'padding: 12px 8px; color: var(--text-secondary); font-size: 0.9rem; font-family: monospace;',
+            'padding: 12px 8px; color: var(--text-primary); font-weight: 600; font-family: monospace;',
+            'padding: 12px 8px; color: var(--text-secondary); word-break: break-word; font-family: monospace; font-size: 0.9rem;'
+        ];
+        rawRecords.forEach(record => {
+            const row = document.createElement('tr');
+            row.style.cssText = 'border-bottom: 1px solid var(--border-color);';
+            [record.host, record.ttl, record.type, record.data].forEach((value, index) => {
+                const cell = document.createElement('td');
+                cell.style.cssText = cellStyles[index];
+                cell.textContent = String(value ?? ''); // textContent - untrusted DNS data
+                row.appendChild(cell);
+            });
+            tbody.appendChild(row);
+        });
+
         // Insert right after the export section
-        exportSection.insertAdjacentHTML('afterend', sectionHTML);
+        exportSection.after(template.content);
     }
 
     // Display API notifications - consolidated to show only one per service/API

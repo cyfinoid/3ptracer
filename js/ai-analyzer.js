@@ -582,6 +582,18 @@ class AIAnalyzer {
                 onStatus: (message) => setStatus(message)
             });
             setStatus(`Done - ${result.engine}. On-device: nothing left your browser.`);
+            // Persist the summary alongside the stored analysis (survives reload)
+            if (window.storageManager && window.aiChat?.analysisId !== null && window.aiChat?.analysisId !== undefined) {
+                try {
+                    await window.storageManager.saveAiSummary(
+                        window.aiChat.analysisId,
+                        window.aiChat.getContextDomain(),
+                        { text: result.text, engine: result.engine, createdAt: new Date().toISOString() }
+                    );
+                } catch (persistError) {
+                    if (window.logger) window.logger.debug('Summary persistence failed:', persistError);
+                }
+            }
         } catch (error) {
             if (error.code === 'NO_ENGINE') {
                 setStatus('No on-device AI engine available. Use "Load on-device model" below to download a small model.');

@@ -282,16 +282,12 @@ class AnalysisController {
             this.uiRenderer.updateProgress(100, `Quick + Email checks complete in ${elapsed}s`);
             processedData.scanTime = elapsed;
             if (processedData.stats) processedData.stats.scanTime = elapsed;
-            // Issue #15/#18: hand results to the on-device AI modules BEFORE
-            // rendering - the AI section reads this context at render time, so
-            // handing it over afterwards would show the previous analysis.
-            if (window.aiAnalyzer) {
-                window.aiAnalyzer.setContext(processedData, securityResults, this.getInterestingFindings(processedData));
-            }
-            if (window.aiChat) {
-                window.aiChat.setContext(processedData, securityResults, this.dnsAnalyzer);
-            }
+            // Issue #15/#18: persist the completed analysis (IndexedDB) and
+            // hand it to the on-device AI modules BEFORE rendering, together
+            // with the stored analysis id the sidebar session is keyed on.
+            await this.finalizeAI(processedData, securityResults, domain);
             this.displayResults(processedData, securityResults);
+            if (window.aiChat) await window.aiChat.loadSession();
 
             // Enable export
             if (window.exportManager) {
@@ -357,16 +353,12 @@ class AnalysisController {
             this.uiRenderer.updateProgress(100, `Analysis complete in ${elapsed}s`);
             processedData.scanTime = elapsed;
             if (processedData.stats) processedData.stats.scanTime = elapsed;
-            // Issue #15/#18: hand results to the on-device AI modules BEFORE
-            // rendering - the AI section reads this context at render time, so
-            // handing it over afterwards would show the previous analysis.
-            if (window.aiAnalyzer) {
-                window.aiAnalyzer.setContext(processedData, securityResults, this.getInterestingFindings(processedData));
-            }
-            if (window.aiChat) {
-                window.aiChat.setContext(processedData, securityResults, this.dnsAnalyzer);
-            }
+            // Issue #15/#18: persist the completed analysis (IndexedDB) and
+            // hand it to the on-device AI modules BEFORE rendering, together
+            // with the stored analysis id the sidebar session is keyed on.
+            await this.finalizeAI(processedData, securityResults, domain);
             this.displayResults(processedData, securityResults);
+            if (window.aiChat) await window.aiChat.loadSession();
 
             // Enable export functionality with enhanced data
             console.log('🔍 Checking export manager availability:', !!window.exportManager);
@@ -1143,6 +1135,34 @@ class AnalysisController {
         );
         
         console.log(`✅ Progressive results displayed`);
+    }
+
+    // Issue #15/#18 (persistence): save the completed analysis to IndexedDB and
+    // hand it to the on-device AI modules, keyed on the stored analysis id so
+    // the sidebar chat and summary survive page reloads.
+    async finalizeAI(processedData, securityResults, domain) {
+        const interestingFindings = this.getInterestingFindings(processedData);
+        let analysisId = null;
+        if (window.storageManager) {
+            try {
+                analysisId = await window.storageManager.saveAnalysis({
+                    domain: domain,
+                    analysisMode: processedData.analysisMode || 'standard',
+                    processedData: processedData,
+                    securityResults: securityResults,
+                    interestingFindings: interestingFindings
+                });
+            } catch (error) {
+                if (window.logger) window.logger.debug('Analysis persistence failed:', error);
+            }
+        }
+        if (window.aiAnalyzer) {
+            window.aiAnalyzer.setContext(processedData, securityResults, interestingFindings);
+        }
+        if (window.aiChat) {
+            window.aiChat.setContext(processedData, securityResults, this.dnsAnalyzer, analysisId);
+        }
+        return analysisId;
     }
 
     // Display all results

@@ -5,89 +5,21 @@
 // path, and a findings store). Everything runs on-device: the same engines as
 // AIAnalyzer (Chrome built-in AI, or the user-downloaded WebLLM model).
 //
-// Findings live in a dedicated IndexedDB table (ai_findings), separate from
-// the DNS historical records.
+// Findings live in the ai_findings store of the shared StorageManager
+// database (js/storage-manager.js), separate from the DNS analysis results.
+// Legacy records from the pre-rework '3ptracer_ai' database are migrated by
+// StorageManager automatically.
 class AIFindingsStore {
-    constructor() {
-        this.dbName = '3ptracer_ai';
-        this.dbVersion = 1;
-        this.storeName = 'ai_findings'; // dedicated table, separate from DNS history
-        this.db = null;
-        this.useMemory = false;
-        this.memory = [];
-    }
-
-    /**
-     * Open the IndexedDB database (falls back to in-memory when unavailable,
-     * e.g. some file:// contexts).
-     */
-    async init() {
-        if (this.db || this.useMemory) return;
-        try {
-            this.db = await new Promise((resolve, reject) => {
-                const request = indexedDB.open(this.dbName, this.dbVersion);
-                request.onupgradeneeded = (event) => {
-                    const database = event.target.result;
-                    if (!database.objectStoreNames.contains(this.storeName)) {
-                        const store = database.createObjectStore(this.storeName, { keyPath: 'id', autoIncrement: true });
-                        store.createIndex('createdAt', 'createdAt');
-                    }
-                };
-                request.onsuccess = () => resolve(request.result);
-                request.onerror = () => reject(request.error);
-            });
-        } catch (error) {
-            this.useMemory = true;
-            if (window.logger) window.logger.debug('AIFindingsStore: IndexedDB unavailable, using memory:', error);
-        }
-    }
-
     async add(finding) {
-        await this.init();
-        const record = {
-            title: String(finding.title || '').slice(0, 200),
-            detail: String(finding.detail || '').slice(0, 2000),
-            domain: String(finding.domain || '').slice(0, 200),
-            createdAt: new Date().toISOString()
-        };
-        if (this.useMemory) {
-            record.id = this.memory.length + 1;
-            this.memory.push(record);
-            return record.id;
-        }
-        return await new Promise((resolve, reject) => {
-            const tx = this.db.transaction(this.storeName, 'readwrite');
-            const request = tx.objectStore(this.storeName).add(record);
-            request.onsuccess = () => resolve(request.result);
-            request.onerror = () => reject(request.error);
-        });
+        return await window.storageManager.addFinding(finding);
     }
 
     async list(limit = 50) {
-        await this.init();
-        if (this.useMemory) {
-            return this.memory.slice(-limit).reverse();
-        }
-        return await new Promise((resolve, reject) => {
-            const tx = this.db.transaction(this.storeName, 'readonly');
-            const request = tx.objectStore(this.storeName).getAll(null, limit);
-            request.onsuccess = () => resolve((request.result || []).reverse());
-            request.onerror = () => reject(request.error);
-        });
+        return await window.storageManager.listFindings(limit);
     }
 
     async clear() {
-        await this.init();
-        if (this.useMemory) {
-            this.memory = [];
-            return;
-        }
-        await new Promise((resolve, reject) => {
-            const tx = this.db.transaction(this.storeName, 'readwrite');
-            const request = tx.objectStore(this.storeName).clear();
-            request.onsuccess = () => resolve();
-            request.onerror = () => reject(request.error);
-        });
+        return await window.storageManager.clearFindings();
     }
 }
 
@@ -106,6 +38,11 @@ class AIChat {
         this.context = null;          // { processedData, securityResults }
         this.dnsBudget = this.defaultDnsBudget;
         this.busy = false;
+        // Storage-backed session (Issue #15/#18 UI rework): the transcript of
+        // the current analysis and the id of its stored analysis record, so
+        // chat and summary survive page reloads.
+        this.analysisId = null;
+        this.transcript = [];
         // Smaller models get a reduced tool set (multi-step tool use is unreliable)
         this.webllmToolNames = ['getStats', 'getSubdomains', 'lookupDNS', 'storeFinding', 'listFindings'];
     }
@@ -116,18 +53,48 @@ class AIChat {
      * @param {Object} processedData - Processed analysis results
      * @param {Object} securityResults - Security analysis results
      * @param {Object} dnsAnalyzer - DNS analyzer instance for lookupDNS
+     * @param {number|null} analysisId - Stored analysis record id (StorageManager)
      */
-    setContext(processedData, securityResults, dnsAnalyzer) {
+    setContext(processedData, securityResults, dnsAnalyzer, analysisId = null) {
         this.context = { processedData: processedData || null, securityResults: securityResults || null };
         this.dnsAnalyzer = dnsAnalyzer || null;
         this.dnsBudget = this.defaultDnsBudget;
+        this.analysisId = analysisId;
+        this.transcript = [];
         this.aiAnalyzer.setContext(processedData, securityResults, []);
         this.aiAnalyzer.resetPromptSession(); // fresh conversation per analysis
+        // A new analysis starts with a clean chat panel; loadSession() restores
+        // the stored transcript right after when the analysis was persisted.
+        const logEl = document.getElementById('aiChatLog');
+        if (logEl) logEl.innerHTML = '';
+        const outputEl = document.getElementById('aiSummaryOutput');
+        if (outputEl) { outputEl.textContent = ''; outputEl.style.display = 'none'; }
+        const summaryStatusEl = document.getElementById('aiSummaryStatus');
+        if (summaryStatusEl) summaryStatusEl.textContent = '';
+        this.updateBudgetDisplay();
     }
 
     // ==========================================
     // Tool registry (whitelist - anything not listed here cannot be called)
     // ==========================================
+
+    /**
+     * JSON Schema used with the Chrome Prompt API's responseConstraint so
+     * decisions come back structured instead of free-text JSON (issue #18
+     * watchdog: tool calling has to be emulated - use structured output).
+     */
+    static get DECISION_SCHEMA() {
+        return {
+            type: 'object',
+            properties: {
+                action: { type: 'string', enum: ['tool', 'final'] },
+                tool: { type: 'string' },
+                args: { type: 'object' },
+                answer: { type: 'string' }
+            },
+            required: ['action']
+        };
+    }
 
     getTools(forWebLLM = false) {
         const tools = {
@@ -141,10 +108,15 @@ class AIChat {
                 argsSchema: {},
                 exec: async () => this.collectVendorServices()
             },
+            getScanSummary: {
+                description: 'Get the deterministic exposure summary of the current analysis (counts, top vendors, risk counts, email posture).',
+                argsSchema: {},
+                exec: async () => this.aiAnalyzer.buildDeterministicSummary() || { message: 'No analysis context.' }
+            },
             getSubdomains: {
-                description: 'Get discovered subdomains with their services. Optional filter string matches the subdomain name.',
-                argsSchema: { filter: 'string (optional)' },
-                exec: async (args) => this.collectSubdomains(args?.filter)
+                description: 'Search discovered subdomains (max 25 returned). Optional filter matches the subdomain name; the total shows how many exist.',
+                argsSchema: { filter: 'string (optional, max 100 chars)' },
+                exec: async (args) => this.collectSubdomains(this.cleanFilterArg(args?.filter))
             },
             getSecurityIssues: {
                 description: 'Get security issues grouped by risk (high/medium/low).',
@@ -152,9 +124,9 @@ class AIChat {
                 exec: async () => this.collectSecurityIssues()
             },
             getDnsRecords: {
-                description: 'Get DNS records for the analyzed domain. Optional host filter.',
-                argsSchema: { host: 'string (optional)' },
-                exec: async (args) => this.collectDnsRecords(args?.host)
+                description: 'Get DNS records for the analyzed domain (max 25 returned, with total). Optional host filter.',
+                argsSchema: { host: 'string (optional, max 100 chars)' },
+                exec: async (args) => this.collectDnsRecords(this.cleanFilterArg(args?.host))
             },
             getSovereigntySummary: {
                 description: 'Get the data sovereignty summary (where infrastructure is located).',
@@ -164,9 +136,17 @@ class AIChat {
                     || { message: 'Sovereignty analysis not available.' }
             },
             getHistoricalRecords: {
-                description: 'Get historical analysis records.',
+                description: 'Get historical subdomain records of this scan (max 25 returned, with total).',
                 argsSchema: {},
-                exec: async () => (this.context?.processedData?.historicalRecords || []).slice(0, 50)
+                exec: async () => {
+                    const records = this.context?.processedData?.historicalRecords || [];
+                    return { total: records.length, returned: Math.min(records.length, 25), results: records.slice(0, 25) };
+                }
+            },
+            listScans: {
+                description: 'List previously stored analyses of this browser (id, domain, mode, timestamp), newest first. Read-only.',
+                argsSchema: {},
+                exec: async () => (window.storageManager ? window.storageManager.listAnalyses(20) : [])
             },
             getEmailSecurity: {
                 description: 'Get email security posture (SPF, DNSSEC, DANE, MTA-STS).',
@@ -180,7 +160,7 @@ class AIChat {
                 costsBudget: true
             },
             storeFinding: {
-                description: 'Store a finding in the AI findings database for later reference.',
+                description: 'Store a finding in the AI findings database for later reference. This is the only data you can write.',
                 argsSchema: { title: 'string', detail: 'string' },
                 exec: async (args) => {
                     const id = await this.findingsStore.add({
@@ -188,6 +168,7 @@ class AIChat {
                         detail: args?.detail,
                         domain: this.context?.processedData?.stats?.domain || this.context?.processedData?.domain
                     });
+                    this.refreshFindingsView(); // keep the sidebar list current
                     return { stored: true, id: id };
                 }
             },
@@ -204,6 +185,18 @@ class AIChat {
             reduced[name] = tools[name];
         }
         return reduced;
+    }
+
+    /**
+     * Sanitize a free-text tool argument (model-supplied): string only,
+     * length-capped. Used for non-schema filter parameters.
+     * @param {*} value
+     * @returns {string|undefined}
+     */
+    cleanFilterArg(value) {
+        if (value === undefined || value === null) return undefined;
+        const clean = String(value).slice(0, 100);
+        return clean.length > 0 ? clean : undefined;
     }
 
     collectVendorServices() {
@@ -226,7 +219,7 @@ class AIChat {
 
     collectSubdomains(filter) {
         const subdomains = this.context?.processedData?.subdomains;
-        if (!subdomains) return [];
+        if (!subdomains) return { total: 0, returned: 0, results: [] };
         let entries = [];
         if (subdomains instanceof Map) {
             entries = Array.from(subdomains, ([key, value]) => ({ key: key, value: value }));
@@ -244,7 +237,9 @@ class AIChat {
         const filtered = filter
             ? normalized.filter(item => String(item.name).toLowerCase().includes(String(filter).toLowerCase()))
             : normalized;
-        return filtered.slice(0, 100);
+        // Row budget: cap what the model receives and always include the total
+        // so it can narrow instead of enumerating (issue #18 watchdog §4).
+        return { total: filtered.length, returned: Math.min(filtered.length, 25), results: filtered.slice(0, 25) };
     }
 
     collectSecurityIssues() {
@@ -267,15 +262,20 @@ class AIChat {
 
     collectDnsRecords(host) {
         const records = this.context?.processedData?.dnsRecords;
-        if (!Array.isArray(records)) return [];
+        if (!Array.isArray(records)) return { total: 0, returned: 0, results: [] };
         const filtered = host
             ? records.filter(r => String(r?.host || r?.name || '').toLowerCase().includes(String(host).toLowerCase()))
             : records;
-        return filtered.slice(0, 50).map(r => ({
-            host: r?.host || r?.name || null,
-            type: r?.type || null,
-            data: String(r?.data || '').slice(0, 120)
-        }));
+        // Row budget: cap + total so the model can narrow (issue #18 watchdog §4)
+        return {
+            total: filtered.length,
+            returned: Math.min(filtered.length, 25),
+            results: filtered.slice(0, 25).map(r => ({
+                host: r?.host || r?.name || null,
+                type: r?.type || null,
+                data: String(r?.data || '').slice(0, 120)
+            }))
+        };
     }
 
     collectEmailSecurity() {
@@ -513,7 +513,6 @@ class AIChat {
     async handleSend() {
         const inputEl = document.getElementById('aiChatInput');
         const logEl = document.getElementById('aiChatLog');
-        const budgetEl = document.getElementById('aiChatBudget');
         if (!inputEl || !logEl || this.busy) return;
 
         const question = inputEl.value.trim();
@@ -521,7 +520,7 @@ class AIChat {
         inputEl.value = '';
 
         this.appendChatLine(logEl, 'user', question);
-        const statusEl = this.appendChatLine(logEl, 'status', 'Thinking...');
+        const statusEl = this.appendChatLine(logEl, 'status', 'Thinking...', { record: false });
 
         try {
             const result = await this.ask(question, {
@@ -538,7 +537,136 @@ class AIChat {
             this.appendChatLine(logEl, 'error', error.message);
         }
 
+        this.updateBudgetDisplay();
+        await this.persistSession();
+    }
+
+    /**
+     * Clear the current conversation (UI + stored session). Generated summaries
+     * are kept - only the chat log is cleared.
+     */
+    async handleClearChat() {
+        if (this.busy) return;
+        this.transcript = [];
+        const logEl = document.getElementById('aiChatLog');
+        if (logEl) logEl.innerHTML = '';
+        if (window.storageManager && this.analysisId !== null) {
+            try {
+                await window.storageManager.saveAiMessages(this.analysisId, this.getContextDomain(), this.transcript);
+            } catch (error) {
+                if (window.logger) window.logger.debug('Chat clear persistence failed:', error);
+            }
+        }
+    }
+
+    /**
+     * Persist the chat transcript for the current analysis.
+     */
+    async persistSession() {
+        if (!window.storageManager || this.analysisId === null) return;
+        try {
+            await window.storageManager.saveAiMessages(this.analysisId, this.getContextDomain(), this.transcript);
+        } catch (error) {
+            if (window.logger) window.logger.debug('Chat persistence failed:', error);
+        }
+    }
+
+    /**
+     * Restore the stored chat transcript and AI summary for the current
+     * analysis (called after setContext once the analysis record is persisted,
+     * and on page load when a stored analysis is restored).
+     */
+    async loadSession() {
+        if (!window.storageManager || this.analysisId === null) return;
+        let session;
+        try {
+            session = await window.storageManager.loadAiSession(this.analysisId);
+        } catch (error) {
+            if (window.logger) window.logger.debug('Chat session load failed:', error);
+            return;
+        }
+        if (!session) return;
+
+        // Refill the persistent transcript BEFORE replaying to the DOM: the
+        // next persistSession() must write back history + new lines, not just
+        // the new ones (fresh-eyes review: restored history was being wiped by
+        // the first message sent after a reload).
+        this.transcript = Array.isArray(session.messages) ? session.messages.slice() : [];
+
+        const logEl = document.getElementById('aiChatLog');
+        if (logEl) {
+            logEl.innerHTML = '';
+            for (const message of this.transcript) {
+                if (message?.kind === 'status') continue; // ephemeral, not restored
+                this.appendChatLine(logEl, message.kind, message.text, { record: false });
+            }
+        }
+
+        const outputEl = document.getElementById('aiSummaryOutput');
+        const summaryStatusEl = document.getElementById('aiSummaryStatus');
+        if (session.summary?.text && outputEl) {
+            outputEl.textContent = session.summary.text; // textContent - untrusted
+            outputEl.style.display = 'block';
+            if (summaryStatusEl) {
+                summaryStatusEl.textContent = `Restored saved summary${session.summary.engine ? ` (${session.summary.engine})` : ''}.`;
+            }
+        }
+    }
+
+    /**
+     * Render stored AI findings in the sidebar (write-mostly data made visible).
+     */
+    async refreshFindingsView() {
+        const listEl = document.getElementById('aiFindingsList');
+        if (!listEl || !window.storageManager) return;
+        let findings;
+        try {
+            findings = await window.storageManager.listFindings(20);
+        } catch (error) {
+            if (window.logger) window.logger.debug('Findings view load failed:', error);
+            return;
+        }
+        listEl.innerHTML = '';
+        if (!findings || findings.length === 0) {
+            const empty = document.createElement('div');
+            empty.className = 'ai-sidebar-note';
+            empty.textContent = 'No findings stored yet. Ask the assistant to store one.';
+            listEl.appendChild(empty);
+            return;
+        }
+        for (const finding of findings) {
+            const item = document.createElement('div');
+            item.className = 'ai-finding-item';
+            const title = document.createElement('div');
+            title.className = 'ai-finding-title';
+            title.textContent = String(finding.title || 'Untitled finding');
+            const detail = document.createElement('div');
+            detail.className = 'ai-finding-detail';
+            detail.textContent = String(finding.detail || '');
+            const meta = document.createElement('div');
+            meta.className = 'ai-finding-meta';
+            meta.textContent = [finding.domain, finding.createdAt].filter(Boolean).join(' · ');
+            item.appendChild(title);
+            item.appendChild(detail);
+            item.appendChild(meta);
+            listEl.appendChild(item);
+        }
+    }
+
+    /**
+     * Update the DNS budget readout in the sidebar.
+     */
+    updateBudgetDisplay() {
+        const budgetEl = document.getElementById('aiChatBudget');
         if (budgetEl) budgetEl.textContent = `DNS lookups left in budget: ${this.dnsBudget}`;
+    }
+
+    /**
+     * Domain of the current analysis context.
+     * @private
+     */
+    getContextDomain() {
+        return this.context?.processedData?.stats?.domain || this.context?.processedData?.domain || '';
     }
 
     /**
@@ -547,9 +675,16 @@ class AIChat {
      * @param {HTMLElement} logEl - Chat log container
      * @param {string} kind - 'user' | 'assistant' | 'tool' | 'status' | 'error'
      * @param {string} text - Line text
+     * @param {Object} options - { record: boolean } - when true (default), the
+     *   line is added to the persistent transcript
      * @returns {HTMLElement} The created element
      */
-    appendChatLine(logEl, kind, text) {
+    appendChatLine(logEl, kind, text, options = {}) {
+        const record = options.record !== false;
+        if (record) {
+            this.transcript.push({ kind: kind, text: String(text), ts: new Date().toISOString() });
+            if (this.transcript.length > 300) this.transcript = this.transcript.slice(-300);
+        }
         const line = document.createElement('div');
         line.className = `ai-chat-line ai-chat-${kind}`;
         line.style.cssText = 'padding: 6px 10px; border-radius: 6px; margin: 4px 0; word-break: break-word; font-size: 0.9em;';
@@ -571,3 +706,5 @@ class AIChat {
 // Global instances (repo convention: window.<module>)
 window.aiFindingsStore = new AIFindingsStore();
 window.aiChat = new AIChat(window.aiAnalyzer, window.aiFindingsStore);
+const aiChatBudgetEl = document.getElementById('aiChatBudget');
+if (aiChatBudgetEl) aiChatBudgetEl.textContent = `DNS lookups left in budget: ${window.aiChat.dnsBudget}`;

@@ -19,6 +19,7 @@ const STATIC_ASSETS = [
     '/css/style.css',
     '/js/common.js',
     '/js/logger.js',
+    '/js/storage-manager.js',
     '/js/app.js',
     '/js/dns-analyzer.js',
     '/js/service-detection-engine.js',

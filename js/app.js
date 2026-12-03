@@ -121,6 +121,26 @@ function setupKeyboardShortcuts() {
             return;
         }
         
+        // Escape: Close modals (works even while typing - it is a cancel key)
+        if (e.key === 'Escape') {
+            // Close history modal if open
+            const historyModal = document.getElementById('historyModal');
+            if (historyModal && historyModal.style.display !== 'none') {
+                historyModal.style.display = 'none';
+                return;
+            }
+
+            // Close AI sidebar if open
+            if (document.body.classList.contains('ai-sidebar-open')) {
+                closeAISidebar();
+                return;
+            }
+
+            // Note: Canceling analysis would require AbortController support
+            // which would need deeper changes to the async flow
+            return;
+        }
+
         // Skip other shortcuts if typing in input
         if (isInputFocused) return;
         
@@ -170,20 +190,6 @@ function setupKeyboardShortcuts() {
             if (window.exportManager) {
                 window.exportManager.showHistoryModal();
             }
-            return;
-        }
-        
-        // Escape: Close modals or cancel analysis
-        if (e.key === 'Escape') {
-            // Close history modal if open
-            const historyModal = document.getElementById('historyModal');
-            if (historyModal && historyModal.style.display !== 'none') {
-                historyModal.style.display = 'none';
-                return;
-            }
-            
-            // Note: Canceling analysis would require AbortController support
-            // which would need deeper changes to the async flow
             return;
         }
         
@@ -553,6 +559,107 @@ function registerServiceWorker() {
     }
 }
 
+// ==========================================
+// AI Assistant sidebar (Issue #15/#18 UI rework)
+// ==========================================
+
+// Toggle the AI sidebar. Docked next to the report on desktop (>= 1024px),
+// slide-over drawer with backdrop on smaller screens.
+function toggleAISidebar() {
+    const sidebar = document.getElementById('aiSidebar');
+    const fab = document.getElementById('aiSidebarToggle');
+    if (!sidebar) return;
+    const open = document.body.classList.toggle('ai-sidebar-open');
+    sidebar.setAttribute('aria-hidden', String(!open));
+    if (fab) fab.setAttribute('aria-expanded', String(open));
+    if (open) {
+        if (window.aiChat && typeof window.aiChat.refreshFindingsView === 'function') {
+            window.aiChat.refreshFindingsView();
+        }
+        // Autofocus the chat input on desktop (on mobile the on-screen keyboard
+        // would cover half the drawer)
+        const inputEl = document.getElementById('aiChatInput');
+        if (inputEl && window.matchMedia('(min-width: 1024px)').matches) {
+            inputEl.focus();
+        }
+    }
+}
+
+function closeAISidebar() {
+    const sidebar = document.getElementById('aiSidebar');
+    const fab = document.getElementById('aiSidebarToggle');
+    document.body.classList.remove('ai-sidebar-open');
+    if (sidebar) sidebar.setAttribute('aria-hidden', 'true');
+    if (fab) fab.setAttribute('aria-expanded', 'false');
+}
+
+// ==========================================
+// Restore last stored analysis (IndexedDB persistence)
+// ==========================================
+
+/**
+ * Restore the most recent stored analysis after a page reload: re-render the
+ * report, refill the AI sidebar summary/chat, and re-wire exports. Skipped
+ * when the URL requests a specific domain (a fresh analysis takes over).
+ */
+async function restoreLastAnalysis() {
+    try {
+        if (!window.storageManager || !window.uiRenderer) return;
+        await window.storageManager.init();
+        const record = await window.storageManager.loadLatestAnalysis();
+        if (!record || !record.processedData) return;
+        if (analysisInProgress) return; // a fresh analysis already started
+
+        // AI contexts must be set BEFORE rendering - the sidebar summary is
+        // refreshed from them during displayResults.
+        if (window.aiAnalyzer) {
+            window.aiAnalyzer.setContext(record.processedData, record.securityResults || {}, record.interestingFindings || []);
+        }
+        if (window.aiChat) {
+            window.aiChat.setContext(record.processedData, record.securityResults || {}, null, record.id);
+        }
+
+        // Rehydrate the DataProcessor from the stored Maps BEFORE rendering so
+        // data-processor derived sections (CNAME mappings, Other Services
+        // grouping) and the data-processor backed export sections keep working
+        // on the restored report. A new analysis clears this state via
+        // clearInternalState().
+        const dataProcessor = app.analysisController?.dataProcessor;
+        if (dataProcessor && record.processedData.services instanceof Map) {
+            dataProcessor.clearProcessedData();
+            dataProcessor.processedData.services = record.processedData.services;
+            dataProcessor.processedData.subdomains = record.processedData.subdomains instanceof Map ? record.processedData.subdomains : new Map();
+            dataProcessor.processedData.redirectsToMain = record.processedData.redirectsToMain || [];
+            dataProcessor.processedData.historicalRecords = record.processedData.historicalRecords || [];
+            dataProcessor.processedData.dnsRecords = record.processedData.dnsRecords || [];
+        }
+        const enhancedProcessedData = {
+            ...record.processedData,
+            dataProcessor: dataProcessor || undefined
+        };
+
+        window.uiRenderer.displayResults(
+            enhancedProcessedData,
+            record.securityResults || {},
+            record.interestingFindings || [],
+            [],
+            false
+        );
+        window.uiRenderer.showRestoredBanner(record.domain, record.analyzedAt);
+
+        if (window.aiChat) {
+            await window.aiChat.loadSession();
+        }
+
+        if (window.exportManager) {
+            window.exportManager.setAnalysisData(enhancedProcessedData, record.securityResults || {}, record.domain, record.interestingFindings || []);
+        }
+        if (window.logger) window.logger.debug(`Restored stored analysis of ${record.domain} from ${record.analyzedAt}`);
+    } catch (error) {
+        if (window.logger) window.logger.debug('Stored analysis restore failed:', error);
+    }
+}
+
 // Initialize app when DOM is ready
 document.addEventListener('DOMContentLoaded', function() {
     // L3: Register service worker for PWA
@@ -593,6 +700,12 @@ document.addEventListener('DOMContentLoaded', function() {
             if (savedDomain) {
                 domainInput.value = savedDomain;
             }
+
+            // Restore the last stored analysis (IndexedDB). Deferred so the
+            // initial page paint is not blocked by storage reads.
+            setTimeout(() => {
+                restoreLastAnalysis();
+            }, 0);
         }
     }
     
