@@ -711,6 +711,28 @@ class DNSAnalyzer {
         return this.detectPrimaryService(cnameTarget);
     }
 
+    // ==========================================
+    // DNSSEC meta-record filtering (Issue #16 Bug A)
+    // ==========================================
+    // DoH queries set the DNSSEC OK bit (do=true), so DNSSEC-signed zones return
+    // signing/bookkeeping records alongside the actual answer (RFC 4035 §3.1.3).
+    // These are infrastructure artifacts, not application records - if they leak
+    // into per-type record arrays they inflate counts (e.g. "Excessive CAA entries"
+    // false positives) and confuse parsers. RRSIG=46, NSEC=47, NSEC3=50, NSEC3PARAM=51.
+    isDNSSECMetaRecordType(type) {
+        return type === 46 || type === 47 || type === 50 || type === 51;
+    }
+
+    /**
+     * Remove DNSSEC meta records (RRSIG/NSEC/NSEC3/NSEC3PARAM) from a DoH Answer array.
+     * @param {Array|null} records - Raw DoH Answer records
+     * @returns {Array} Records excluding DNSSEC bookkeeping types
+     */
+    stripDNSSECMetaRecords(records) {
+        if (!Array.isArray(records)) return records;
+        return records.filter(record => record && !this.isDNSSECMetaRecordType(record.type));
+    }
+
     // Query DNS with fallback strategy
     async queryDNS(domain, type = 'A', server = null) {
         await this.rateLimiter.throttle();
@@ -725,7 +747,7 @@ class DNSAnalyzer {
                 const response = await this.queryDNSServer(domain, type, server);
                 if (response && response.Answer && response.Answer.length > 0) {
                     console.log(`  ✅ DNS server ${server} succeeded with ${response.Answer.length} records`);
-                    return response.Answer;
+                    return this.stripDNSSECMetaRecords(response.Answer);
                 } else {
                     console.log(`  ⚠️  DNS server ${server} returned no records`);
                     return null;
@@ -750,7 +772,7 @@ class DNSAnalyzer {
                     
                     if (response.Answer && response.Answer.length > 0) {
                         console.log(`    ✅ PRIMARY DNS server ${dnsServer} succeeded with ${response.Answer.length} records`);
-                        return response.Answer; // Return immediately on success
+                        return this.stripDNSSECMetaRecords(response.Answer); // Return immediately on success
                     } else {
                         // Valid response but no records (normal for missing record types)
                         console.log(`    ℹ️  PRIMARY DNS server ${dnsServer} confirmed no ${type} records exist`);
@@ -773,7 +795,7 @@ class DNSAnalyzer {
                     const response = await this.queryDNSServer(domain, type, dnsServer);
                     if (response && response.Answer && response.Answer.length > 0) {
                         console.log(`    ✅ BACKUP DNS server ${dnsServer} succeeded with ${response.Answer.length} records`);
-                        return response.Answer; // Return immediately on success
+                        return this.stripDNSSECMetaRecords(response.Answer); // Return immediately on success
                     } else {
                         console.log(`    ⚠️  BACKUP DNS server ${dnsServer} returned no records`);
                     }
@@ -1517,11 +1539,18 @@ class DNSAnalyzer {
 
     // Parse DKIM record and extract useful information
     parseDKIMRecord(data, selector) {
+        // DoH TXT presentation wraps string chunks in quotes, and long DKIM keys
+        // arrive split across multiple quoted chunks ("part1" "part2"). Strip the
+        // quote characters so tag regexes and base64 key parsing see clean data.
+        const cleanData = String(data).replace(/"/g, '');
+
         const info = {
             selector: selector,
             version: null,
             keyType: null,
             publicKey: null,
+            hashAlgorithms: null,
+            keyStrength: null,
             service: null,
             flags: null,
             notes: null,
@@ -1529,36 +1558,230 @@ class DNSAnalyzer {
         };
 
         // Extract version
-        const versionMatch = data.match(/v=([^;]+)/i);
+        const versionMatch = cleanData.match(/v=([^;]+)/i);
         if (versionMatch) info.version = versionMatch[1];
 
         // Extract key type
-        const keyTypeMatch = data.match(/k=([^;]+)/i);
+        const keyTypeMatch = cleanData.match(/k=([^;]+)/i);
         if (keyTypeMatch) info.keyType = keyTypeMatch[1];
 
+        // Extract allowed hash algorithms (h= tag, colon separated; absent = default sha256)
+        const hashMatch = cleanData.match(/h=([^;]+)/i);
+        if (hashMatch) {
+            info.hashAlgorithms = hashMatch[1]
+                .split(/[:\s]+/)
+                .map(h => h.trim().toLowerCase())
+                .filter(Boolean);
+        }
+
         // Extract public key (truncated for display)
-        const publicKeyMatch = data.match(/p=([^;]+)/i);
+        const publicKeyMatch = cleanData.match(/p=([^;]+)/i);
         if (publicKeyMatch) {
             const fullKey = publicKeyMatch[1];
             info.publicKey = fullKey.length > 50 ? fullKey.substring(0, 50) + '...' : fullKey;
+            // Issue #17: assess the cryptographic strength of the signing key
+            info.keyStrength = this.analyzeDKIMKeyStrength(fullKey, info.keyType, info.hashAlgorithms);
         }
 
         // Extract service type
-        const serviceMatch = data.match(/s=([^;]+)/i);
+        const serviceMatch = cleanData.match(/s=([^;]+)/i);
         if (serviceMatch) info.service = serviceMatch[1];
 
         // Extract flags
-        const flagsMatch = data.match(/t=([^;]+)/i);
+        const flagsMatch = cleanData.match(/t=([^;]+)/i);
         if (flagsMatch) info.flags = flagsMatch[1];
 
         // Extract notes
-        const notesMatch = data.match(/n=([^;]+)/i);
+        const notesMatch = cleanData.match(/n=([^;]+)/i);
         if (notesMatch) info.notes = notesMatch[1];
 
         // Identify possible email service based on selector
         info.possibleService = this.identifyEmailServiceFromSelector(selector);
 
         return info;
+    }
+
+    // ==========================================
+    // Cryptographic strength assessment (Issue #17)
+    // ==========================================
+
+    /**
+     * Assess the cryptographic strength of a DKIM signing key (RFC 6376, RFC 8301).
+     * Pure function - no DNS or network access.
+     * @param {string} publicKeyBase64 - Full base64 key material from the p= tag
+     * @param {string|null} keyType - k= tag value (default rsa; ed25519 supported)
+     * @param {Array<string>|null} hashAlgorithms - Parsed h= tag values (null = default sha256)
+     * @returns {{keyBits: number|null, algorithm: string, level: string, concerns: Array<string>}}
+     *   level is one of: 'strong' | 'moderate' | 'insufficient' | 'unknown'
+     */
+    analyzeDKIMKeyStrength(publicKeyBase64, keyType = null, hashAlgorithms = null) {
+        // Sanitize the k= tag: it originates from DNS and is rendered in HTML
+        // badges, so strip everything except key-type characters. Tag values are
+        // plain tokens per RFC 6376; anything else is malformed input.
+        const sanitizedKeyType = String(keyType || 'rsa')
+            .toLowerCase()
+            .replace(/[^a-z0-9_-]/g, '');
+        const result = {
+            keyBits: null,
+            algorithm: sanitizedKeyType || 'unknown',
+            level: 'unknown',
+            concerns: []
+        };
+
+        // Ed25519 (RFC 8463) provides ~128-bit security; no downgrade path exists
+        if (result.algorithm === 'ed25519') {
+            result.keyBits = 256;
+            result.level = 'strong';
+            return result;
+        }
+
+        if (!publicKeyBase64 || publicKeyBase64.trim() === '') {
+            result.concerns.push('p= tag contains no key material');
+            return result;
+        }
+
+        const keyBits = this.getRSAPublicKeyModulusBits(publicKeyBase64);
+        result.keyBits = keyBits;
+
+        if (keyBits === null) {
+            // Unparseable key material - report unknown rather than guessing strength
+            return result;
+        }
+
+        if (keyBits < 1024) {
+            // RFC 8301: verifiers MUST NOT accept signatures from keys below 1024 bits
+            result.level = 'insufficient';
+            result.concerns.push(`${keyBits}-bit RSA key can be factored with modest resources, allowing attackers to forge signed email for this domain (RFC 8301)`);
+        } else if (keyBits < 2048) {
+            result.level = 'moderate';
+            result.concerns.push(`${keyBits}-bit RSA is deprecated for DKIM by RFC 8301; 2048-bit RSA or Ed25519 is recommended`);
+        } else {
+            result.level = 'strong';
+        }
+
+        if (Array.isArray(hashAlgorithms) && hashAlgorithms.length > 0) {
+            const hashList = hashAlgorithms.join('/');
+            if (hashAlgorithms.every(h => h === 'sha1')) {
+                result.concerns.push(`h= restricted to SHA-1 (${hashList}); SHA-1 is deprecated for DKIM, allow sha256 only`);
+            } else if (hashAlgorithms.includes('sha1')) {
+                result.concerns.push(`h= includes SHA-1 alongside other algorithms (${hashList}); remove SHA-1`);
+            }
+        }
+
+        return result;
+    }
+
+    /**
+     * Extract the RSA modulus bit length from a base64 DER public key.
+     * Accepts SubjectPublicKeyInfo (RFC 6376) and legacy PKCS#1 RSAPublicKey encodings;
+     * the modulus is always the longest INTEGER in either structure.
+     * @param {string} base64Key - Base64 DER key material
+     * @returns {number|null} Modulus bit length, or null when unparseable
+     */
+    getRSAPublicKeyModulusBits(base64Key) {
+        const modulus = this.getLongestDERInteger(base64Key);
+        if (!modulus || modulus.length === 0) return null;
+
+        // Strip DER padding: INTEGERs whose high bit is set carry one leading 0x00 content byte
+        let start = 0;
+        while (start < modulus.length - 1 && modulus[start] === 0x00) {
+            start++;
+        }
+
+        let bits = (modulus.length - start) * 8;
+
+        // Subtract leading zero bits of the first significant byte (at most 7)
+        let first = modulus[start];
+        let guard = 0;
+        while (!(first & 0x80) && guard < 8) {
+            first = (first << 1) & 0xff;
+            bits--;
+            guard++;
+        }
+
+        return bits > 0 ? bits : null;
+    }
+
+    /**
+     * Decode base64 DER bytes and return the longest INTEGER value found by walking
+     * the TLV structure. Pure function.
+     * @param {string} base64Key - Base64 DER key material
+     * @returns {Uint8Array|null} INTEGER content bytes, or null when unparseable
+     */
+    getLongestDERInteger(base64Key) {
+        let bytes;
+        try {
+            const binary = atob(base64Key.replace(/\s+/g, ''));
+            bytes = new Uint8Array(binary.length);
+            for (let i = 0; i < binary.length; i++) {
+                bytes[i] = binary.charCodeAt(i);
+            }
+        } catch (error) {
+            return null; // invalid base64
+        }
+        return this.findLongestDERIntegerInRange(bytes, 0, bytes.length);
+    }
+
+    /**
+     * Recursive DER TLV walker. Returns the longest INTEGER content seen.
+     * Descends into constructed types (SEQUENCE/SET) and BIT STRING wrappers
+     * (skipping the unused-bits octet) - enough to traverse SPKI and PKCS#1
+     * key encodings without a full ASN.1 parser.
+     * @param {Uint8Array} bytes - DER encoded bytes
+     * @param {number} start - Range start index
+     * @param {number} end - Range end index (exclusive)
+     * @param {number} depth - Current recursion depth (crafted keys can nest
+     *   thousands of TLVs; deep recursion throws RangeError, so descent is capped)
+     * @returns {Uint8Array|null} Longest INTEGER content bytes
+     */
+    findLongestDERIntegerInRange(bytes, start, end, depth = 0) {
+        let longest = null;
+        let pos = start;
+        const maxDepth = 16;
+
+        while (pos + 2 <= end) {
+            const tag = bytes[pos];
+            const firstLenByte = bytes[pos + 1];
+            let contentLength = firstLenByte & 0x7f;
+            let headerLength = 2;
+
+            if (firstLenByte & 0x80) {
+                // Long-form length; bail out on indefinite/absurd encodings
+                if (contentLength === 0 || contentLength > 4) return longest;
+                contentLength = 0;
+                for (let k = 0; k < (firstLenByte & 0x7f); k++) {
+                    contentLength = (contentLength << 8) | bytes[pos + 2 + k];
+                }
+                headerLength = 2 + (firstLenByte & 0x7f);
+            }
+
+            const contentStart = pos + headerLength;
+            const contentEnd = contentStart + contentLength;
+            if (contentEnd > end) return longest;
+
+            if (tag === 0x02) {
+                // INTEGER candidate
+                if (!longest || contentLength > longest.length) {
+                    longest = bytes.slice(contentStart, contentEnd);
+                }
+            } else if ((tag & 0x20) !== 0 && depth < maxDepth) {
+                // Constructed type (SEQUENCE 0x30, SET 0x31, context tags): descend
+                const found = this.findLongestDERIntegerInRange(bytes, contentStart, contentEnd, depth + 1);
+                if (found && (!longest || found.length > longest.length)) {
+                    longest = found;
+                }
+            } else if (tag === 0x03 && depth < maxDepth) {
+                // BIT STRING: first content octet counts unused bits; rest is inner DER
+                const found = this.findLongestDERIntegerInRange(bytes, contentStart + 1, contentEnd, depth + 1);
+                if (found && (!longest || found.length > longest.length)) {
+                    longest = found;
+                }
+            }
+
+            pos = contentEnd;
+        }
+
+        return longest;
     }
 
     // Identify email service based on DKIM selector patterns
@@ -2699,6 +2922,12 @@ class DNSAnalyzer {
                 console.log(`  ✅ DS records found: ${dsRecords.length}`);
             }
             
+            // Issue #17: assess signing algorithm strength (RFC 8624)
+            result.algorithmAssessment = this.assessDNSSECAlgorithms(
+                (dnskeyRecords || []).map(r => r.data),
+                (dsRecords || []).map(r => r.data)
+            );
+
             // Determine DNSSEC status
             if (result.dnskeyPresent && result.dsPresent) {
                 result.enabled = true;
@@ -2794,6 +3023,55 @@ class DNSAnalyzer {
             4: 'SHA-384'
         };
         return digestTypes[digestType] || `Digest Type ${digestType}`;
+    }
+
+    // ==========================================
+    // DNSSEC algorithm strength (Issue #17)
+    // ==========================================
+
+    /**
+     * Assess DNSSEC signing algorithms against RFC 8624 recommendations.
+     * Pure function - parses numeric algorithm fields from raw DNSKEY/DS record data.
+     * @param {Array<string>} dnskeyData - Raw DNSKEY record strings ("flags protocol algorithm key")
+     * @param {Array<string>} dsData - Raw DS record strings ("key-tag algorithm digest-type digest")
+     * @returns {{algorithms: number[], weak: Array<{algorithm: number, name: string, severity: string, source: string}>, status: 'ok'|'weak'|'critical'}}
+     */
+    assessDNSSECAlgorithms(dnskeyData = [], dsData = []) {
+        // RFC 8624: algorithm 1 MUST NOT be used; 3, 5, 6, 7 SHOULD NOT be used
+        const weakAlgorithmSeverities = {
+            1: { name: 'RSAMD5', severity: 'critical' },
+            3: { name: 'DSA', severity: 'deprecated' },
+            5: { name: 'RSA/SHA-1', severity: 'deprecated' },
+            6: { name: 'DSA-NSEC3-SHA1', severity: 'deprecated' },
+            7: { name: 'RSA/SHA-1-NSEC3-SHA1', severity: 'deprecated' }
+        };
+
+        const algorithms = [];
+        const weak = [];
+
+        const assessRecord = (data, source) => {
+            if (!data) return;
+            const parts = String(data).trim().split(/\s+/);
+            // DNSKEY: "flags protocol algorithm key" -> algorithm at index 2
+            // DS:     "key-tag algorithm digest-type digest" -> algorithm at index 1
+            // (matches parseDNSKEYAlgorithm / parseDSAlgorithm)
+            const algorithmFieldIndex = source === 'DNSKEY' ? 2 : 1;
+            const algo = parseInt(parts[algorithmFieldIndex], 10);
+            if (!Number.isInteger(algo) || algo < 0) return;
+            if (!algorithms.includes(algo)) algorithms.push(algo);
+            const info = weakAlgorithmSeverities[algo];
+            if (info && !weak.some(w => w.algorithm === algo)) {
+                weak.push({ algorithm: algo, name: info.name, severity: info.severity, source: source });
+            }
+        };
+
+        (Array.isArray(dnskeyData) ? dnskeyData : []).forEach(d => assessRecord(d, 'DNSKEY'));
+        (Array.isArray(dsData) ? dsData : []).forEach(d => assessRecord(d, 'DS'));
+
+        const status = weak.some(w => w.severity === 'critical') ? 'critical'
+            : weak.length > 0 ? 'weak' : 'ok';
+
+        return { algorithms: algorithms, weak: weak, status: status };
     }
 
     // ==========================================
@@ -2913,7 +3191,7 @@ class DNSAnalyzer {
     }
     
     // L10: Check for DANE/TLSA records (RFC 6698, RFC 7671)
-    async checkDANETLSA(domain) {
+    async checkDANETLSA(domain, mxHosts = []) {
         console.log(`🔍 Checking DANE/TLSA for ${domain}`);
         
         const result = {
@@ -2922,23 +3200,46 @@ class DNSAnalyzer {
             records: [],
             smtpDANE: false,
             httpsDANE: false,
+            mxHostsChecked: [],
             error: null
         };
         
         try {
-            // Check for SMTP DANE (_25._tcp.domain)
-            const smtpTLSA = await this.queryDNS(`_25._tcp.${domain}`, 'TLSA');
-            if (smtpTLSA && smtpTLSA.length > 0) {
-                result.smtpDANE = true;
-                result.enabled = true;
-                for (const record of smtpTLSA) {
-                    result.records.push({
-                        service: 'SMTP (port 25)',
-                        data: record.data,
-                        parsed: this.parseTLSARecord(record.data)
-                    });
+            // RFC 7672: SMTP DANE TLSA records are published per MX host at
+            // _25._tcp.<mx-host>, NOT at the apex. Query each unique MX host and
+            // always keep the legacy apex name as the final fallback.
+            const smtpTargets = [];
+            for (const host of (Array.isArray(mxHosts) ? mxHosts : [])) {
+                if (host && !smtpTargets.includes(host)) {
+                    smtpTargets.push(host);
                 }
-                console.log(`  ✅ SMTP DANE enabled: ${smtpTLSA.length} TLSA records`);
+            }
+            // Cap MX probes to avoid runaway queries on unusual MX sets; the apex
+            // fallback is appended AFTER the cap so it is always probed.
+            const mxProbeHosts = smtpTargets.slice(0, 7);
+            if (!mxProbeHosts.includes(domain)) {
+                mxProbeHosts.push(domain); // legacy apex fallback
+            }
+            result.mxHostsChecked = mxProbeHosts;
+
+            for (const target of result.mxHostsChecked) {
+                const smtpTLSA = await this.queryDNS(`_25._tcp.${target}`, 'TLSA');
+                if (smtpTLSA && smtpTLSA.length > 0) {
+                    result.smtpDANE = true;
+                    result.enabled = true;
+                    const serviceLabel = target === domain
+                        ? 'SMTP (port 25)'
+                        : `SMTP (port 25) — ${target}`;
+                    for (const record of smtpTLSA) {
+                        result.records.push({
+                            service: serviceLabel,
+                            host: target,
+                            data: record.data,
+                            parsed: this.parseTLSARecord(record.data)
+                        });
+                    }
+                    console.log(`  ✅ SMTP DANE enabled via ${target}: ${smtpTLSA.length} TLSA records`);
+                }
             }
             
             // Check for SMTP Submission DANE (_587._tcp.domain)

@@ -8,7 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **False CAA warning on DNSSEC-signed domains** ([#16](https://github.com/cyfinoid/3ptracer/issues/16)) - DoH queries request DNSSEC data (`do=true`), and RRSIG/NSEC bookkeeping records were counted as application records: 3 CAA records plus 1 RRSIG triggered "Excessive CAA entries". All per-type record arrays (CAA/MX/NS/SOA/TXT) are now filtered at the query layer, fixing wrong counts and garbage rows for every DNSSEC-signed domain.
+- **False "DANE for email not configured"** ([#16](https://github.com/cyfinoid/3ptracer/issues/16)) - SMTP DANE TLSA records are published at `_25._tcp.<mx-host>` per RFC 7672, but only the apex domain was probed, so correctly configured domains (e.g. `wisser.se`) were reported as unprotected. DANE now probes each MX host, tags results with the hostname, and the DANE card lists the probed hosts.
 - **Case-insensitive subdomain discovery** - Mixed-case domains such as `Synottic.com` and uppercase names returned by discovery providers no longer cause valid subdomains or wildcard certificates to be missed.
+
+### Added
+- **Weak cryptographic primitive detection** ([#17](https://github.com/cyfinoid/3ptracer/issues/17)) - DKIM signing keys are now strength-assessed: RSA modulus size is decoded from the `p=` key material via a minimal DER/ASN.1 parser (below 1024 bits = high risk, 1024 bits = deprecated per RFC 8301, 2048+ = strong), Ed25519 keys are recognized as strong, and SHA-1 `h=` hash restrictions are flagged. DNSSEC signing algorithms are checked against RFC 8624 (RSAMD5 = critical, SHA-1 family = deprecated). Findings appear as email/DNS security issues in the UI and exports; DKIM selector cards show a color-coded key-strength badge.
 
 ## [1.1.3] - 2026-04-01
 

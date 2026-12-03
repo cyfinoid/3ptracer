@@ -1053,10 +1053,25 @@ class UIRenderer {
             };
             const provider = providerMap[dkim.selector] || 'Unknown';
             
+            // Issue #17: key strength badge when a parsed assessment is available
+            let keyStrengthBadge = '';
+            if (dkim.keyStrength && dkim.keyStrength.level !== 'unknown') {
+                const strengthColors = {
+                    'strong': 'var(--accent-green)',
+                    'moderate': 'var(--accent-yellow)',
+                    'insufficient': 'var(--accent-red)'
+                };
+                const badgeColor = strengthColors[dkim.keyStrength.level] || 'var(--text-secondary)';
+                const bitsLabel = dkim.keyStrength.keyBits ? `${dkim.keyStrength.keyBits}-bit ` : '';
+                const algoLabel = (dkim.keyStrength.algorithm || '').toUpperCase();
+                // Key data originates from DNS records (untrusted) - escape before HTML
+                keyStrengthBadge = `<span style="font-size: 0.75em; padding: 2px 8px; border: 1px solid ${badgeColor}; border-radius: 3px; color: ${badgeColor};">${window.CommonUtils.escapeHtml(bitsLabel)}${window.CommonUtils.escapeHtml(algoLabel)}</span>`;
+            }
+
             html += `
                 <div style="padding: 12px; background: var(--card-bg); border-radius: 6px; border-left: 4px solid #28a745;">
                     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-                        <strong style="color: var(--text-primary);">${dkim.selector}._domainkey</strong>
+                        <strong style="color: var(--text-primary);">${dkim.selector}._domainkey${keyStrengthBadge}</strong>
                         <span style="font-size: 0.85em; color: var(--text-secondary);">${provider}</span>
                     </div>
                     <code style="font-size: 0.75em; word-break: break-all; color: var(--text-secondary); display: block; max-height: 60px; overflow: hidden;">
@@ -1360,6 +1375,15 @@ class UIRenderer {
                     </div>`;
         }
         
+        // Issue #16: show which hosts were probed for SMTP DANE (RFC 7672 per-MX checks)
+        if (Array.isArray(dane.mxHostsChecked) && dane.mxHostsChecked.length > 0) {
+            const hostList = dane.mxHostsChecked.map(host => window.CommonUtils.escapeHtml(host)).join(', ');
+            html += `
+                <div style="margin-top: 10px; font-size: 0.8em; color: var(--text-secondary);">
+                    SMTP DANE probes: ${hostList}
+                </div>`;
+        }
+
         html += '</div>';
         
         if (!dane.enabled) {

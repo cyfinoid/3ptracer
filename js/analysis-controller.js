@@ -198,7 +198,9 @@ class AnalysisController {
                     if (dkimRecord && dkimRecord.length > 0) {
                         const recordData = dkimRecord[0];
                         const recordStr = typeof recordData === 'string' ? recordData : (recordData.data || String(recordData));
-                        dkimResults.push({ selector, record: recordStr });
+                        // Issue #17: attach cryptographic strength assessment for the UI
+                        const parsedInfo = this.dnsAnalyzer.parseDKIMRecord(recordStr, selector);
+                        dkimResults.push({ selector, record: recordStr, keyStrength: parsedInfo.keyStrength });
                         console.log(`  ✅ Found DKIM selector: ${selector}`);
                     }
                 } catch (e) {
@@ -245,6 +247,9 @@ class AnalysisController {
             this.uiRenderer.updateProgress(85, 'Performing security analysis...');
             const securityResults = await this.performSecurityAnalysis(mainDomainResults, []);
             
+            // Issue #17: DKIM cryptographic strength in quick-email mode
+            this.auditDKIMKeyStrength(dkimResults, securityResults);
+
             // Add email-specific security data
             const extractedEmails = this.extractEmailAddresses(domain, dmarcRecords, txtRecords, tlsRptRecord);
             securityResults.emailSecurity = {
@@ -616,6 +621,80 @@ class AnalysisController {
     }
 
     // Perform comprehensive security analysis
+    /**
+     * Extract unique MX hostnames from raw MX records.
+     * Tolerant of RRSIG/garbage entries: only accepts "priority hostname" shaped data.
+     * @param {Array} mxRecords - Raw MX records (objects with .data, e.g. "10 mx.example.com.")
+     * @returns {Array<string>} Unique lowercased hostnames without trailing dots
+     */
+    extractMXHosts(mxRecords) {
+        if (!Array.isArray(mxRecords)) return [];
+        const hosts = [];
+        for (const record of mxRecords) {
+            const data = record?.data ? String(record.data).trim() : '';
+            const parts = data.split(/\s+/);
+            // MX data is "priority hostname"; the hostname must contain a dot
+            // (base64 RRSIG residue contains no dots, so it is filtered here)
+            if (parts.length !== 2 || !/^\d+$/.test(parts[0])) continue;
+            const host = parts[1].replace(/\.$/, '').toLowerCase();
+            if (host && host.includes('.') && !hosts.includes(host)) {
+                hosts.push(host);
+            }
+        }
+        return hosts;
+    }
+
+    /**
+     * Issue #17: surface weak cryptographic primitives found in DKIM records
+     * (weak RSA key sizes, SHA-1 hash restrictions) as email security issues.
+     * Accepts full-mode records (parsedInfo.keyStrength) and quick-email selector
+     * results (keyStrength attached directly).
+     * @param {Array} dkimRecords - DKIM record entries with key strength data
+     * @param {Object} securityResults - Security results object to append issues to
+     */
+    auditDKIMKeyStrength(dkimRecords, securityResults) {
+        // Dedupe across calls: quick-email mode audits the full-mode selector list
+        // (via performSecurityAnalysis) and the 12-selector quick list, which
+        // overlap - one DNS record must not produce two identical issues.
+        const auditedSelectors = securityResults._dkimAuditedSelectors ||
+            (securityResults._dkimAuditedSelectors = new Set());
+
+        for (const dkimRecord of (Array.isArray(dkimRecords) ? dkimRecords : [])) {
+            const strength = dkimRecord?.parsedInfo?.keyStrength || dkimRecord?.keyStrength || null;
+            if (!strength) continue;
+            const selector = dkimRecord?.parsedInfo?.selector || dkimRecord?.selector || 'unknown';
+            if (auditedSelectors.has(selector)) continue;
+            auditedSelectors.add(selector);
+
+            if (strength.level === 'insufficient') {
+                securityResults.emailIssues.push({
+                    type: 'Weak DKIM Signing Key',
+                    risk: 'high',
+                    description: `DKIM selector '${selector}' uses a ${strength.keyBits}-bit RSA key. ${strength.concerns[0] || 'Keys this small allow attackers to forge signed email for this domain.'}`,
+                    recommendation: `Replace the DKIM key for selector '${selector}' with at least 2048-bit RSA or Ed25519 and publish the new record.`
+                });
+            } else if (strength.level === 'moderate') {
+                securityResults.emailIssues.push({
+                    type: 'DKIM Key Below Recommended Strength',
+                    risk: 'medium',
+                    description: `DKIM selector '${selector}' uses a ${strength.keyBits}-bit RSA key. ${strength.concerns[0] || '1024-bit RSA is deprecated for DKIM (RFC 8301).'}`,
+                    recommendation: `Generate a new 2048-bit RSA or Ed25519 key for DKIM selector '${selector}'.`
+                });
+            }
+
+            // SHA-1 hash restrictions surface as their own finding
+            const hashConcern = (strength.concerns || []).find(concern => concern.includes('SHA-1'));
+            if (hashConcern) {
+                securityResults.emailIssues.push({
+                    type: 'DKIM SHA-1 Hash Algorithm',
+                    risk: 'medium',
+                    description: `DKIM selector '${selector}': ${hashConcern}.`,
+                    recommendation: `Update the h= tag of DKIM selector '${selector}' to allow sha256 only.`
+                });
+            }
+        }
+    }
+
     async performSecurityAnalysis(mainDomainResults, subdomainResults) {
         console.log(`🔒 Performing security analysis...`);
         
@@ -735,10 +814,28 @@ class AnalysisController {
                         recommendation: 'Verify that DS records are published at your domain registrar to complete the DNSSEC chain of trust.'
                     });
                 }
+
+                // Issue #17: warn about weak/deprecated DNSSEC signing algorithms (RFC 8624)
+                const algorithmAssessment = securityResults.dnssec?.algorithmAssessment;
+                if (algorithmAssessment?.weak?.length > 0) {
+                    const algorithmNames = algorithmAssessment.weak
+                        .map(w => `${w.name} (algorithm ${w.algorithm})`)
+                        .join(', ');
+                    const hasCritical = algorithmAssessment.weak.some(w => w.severity === 'critical');
+                    securityResults.dnsIssues.push({
+                        type: 'Weak DNSSEC Algorithm',
+                        risk: hasCritical ? 'high' : 'medium',
+                        description: `DNSSEC is signed using weak or deprecated algorithm(s): ${algorithmNames}. RFC 8624 deprecates these algorithms, weakening DNSSEC's tamper protection.`,
+                        recommendation: 'Re-sign the zone with RSA/SHA-256 (algorithm 8), ECDSA P-256 (algorithm 13), or Ed25519 (algorithm 15).'
+                    });
+                }
             } catch (error) {
                 console.warn('DNSSEC check failed:', error.message);
             }
             
+            // Issue #17: check DKIM key strength (weak RSA keys, SHA-1 hash tags)
+            this.auditDKIMKeyStrength(mainDomainResults?.records?.DKIM || [], securityResults);
+
             // M6: Check for dangling NS records
             this.uiRenderer.updateProgress(89, 'Checking for dangling NS records...');
             try {
@@ -766,7 +863,10 @@ class AnalysisController {
             // L10: Check for DANE/TLSA records
             this.uiRenderer.updateProgress(89, 'Checking DANE/TLSA records...');
             try {
-                securityResults.daneTLSA = await this.dnsAnalyzer.checkDANETLSA(mainDomainResults.domain);
+                // Issue #16 Bug B: RFC 7672 SMTP DANE lives at _25._tcp.<mx-host>,
+                // so pass the MX hostnames instead of only probing the apex.
+                const mxHosts = this.extractMXHosts(mainDomainResults.records?.MX);
+                securityResults.daneTLSA = await this.dnsAnalyzer.checkDANETLSA(mainDomainResults.domain, mxHosts);
                 if (window.logger) {
                     window.logger.debugJSON('DANE/TLSA check:', securityResults.daneTLSA);
                 }
