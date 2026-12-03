@@ -7,8 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **DKIM cryptographic primitive checks** - DKIM key records are now decoded and assessed instead of only being listed. The RSA modulus size is measured from the DER `p=` public key, so keys below 1024 bits (RFC 8301 minimum), 1024-bit keys (2048 bits now recommended), revoked keys (empty `p=`, RFC 6376 §3.6.1), SHA-1-only `h=` values, testing mode (`t=y`) and unparseable key material are reported as security issues with the affected selector and subdomain.
+
 ### Fixed
 - **Case-insensitive subdomain discovery** - Mixed-case domains such as `Synottic.com` and uppercase names returned by discovery providers no longer cause valid subdomains or wildcard certificates to be missed.
+- **SPF and MTA-STS findings silently discarded** - Email security issues were assigned rather than appended during security analysis, which dropped the SPF lookup-limit, excess void-lookup and MTA-STS findings before they reached the UI or exports.
 
 ## [1.1.3] - 2026-04-01
 

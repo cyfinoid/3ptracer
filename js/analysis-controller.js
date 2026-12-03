@@ -783,8 +783,9 @@ class AnalysisController {
                 window.logger.debugJSON('DNS security issues:', securityResults.dnsIssues);
             }
             
-            // Email security issues
-            securityResults.emailIssues = this.serviceDetector.detectEmailSecurityIssues(mainDomainResults.records);
+            // Email security issues (append: SPF chain and MTA-STS findings above are
+            // already in this array and must not be discarded)
+            securityResults.emailIssues.push(...this.serviceDetector.detectEmailSecurityIssues(mainDomainResults.records));
             if (window.logger) {
                 window.logger.debugJSON('Email security issues:', securityResults.emailIssues);
             }

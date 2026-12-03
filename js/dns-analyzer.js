@@ -1537,9 +1537,9 @@ class DNSAnalyzer {
         if (keyTypeMatch) info.keyType = keyTypeMatch[1];
 
         // Extract public key (truncated for display)
-        const publicKeyMatch = data.match(/p=([^;]+)/i);
+        const publicKeyMatch = data.match(/p=([^;]*)/i);
         if (publicKeyMatch) {
-            const fullKey = publicKeyMatch[1];
+            const fullKey = publicKeyMatch[1].trim();
             info.publicKey = fullKey.length > 50 ? fullKey.substring(0, 50) + '...' : fullKey;
         }
 
@@ -1558,7 +1558,196 @@ class DNSAnalyzer {
         // Identify possible email service based on selector
         info.possibleService = this.identifyEmailServiceFromSelector(selector);
 
+        // Cryptographic material published in the key record (RFC 6376, RFC 8301)
+        info.crypto = this.analyzeDKIMCrypto(data, selector);
+
         return info;
+    }
+
+    // Split a DKIM key record ("v=DKIM1; k=rsa; p=...") into tag/value pairs.
+    // DKIM tag values never contain ';', so a split on ';' is sufficient even
+    // though base64 key material can contain '=' padding.
+    parseDKIMTags(data) {
+        const tags = {};
+        const record = (data || '').replace(/"/g, '');
+
+        for (const part of record.split(';')) {
+            const separator = part.indexOf('=');
+            if (separator > 0) {
+                tags[part.slice(0, separator).trim().toLowerCase()] = part.slice(separator + 1).trim();
+            }
+        }
+
+        return tags;
+    }
+
+    // Determine the RSA modulus size (in bits) from a base64 DER SubjectPublicKeyInfo.
+    // Returns null when the key cannot be decoded.
+    getRsaKeyBits(publicKey) {
+        try {
+            const binary = atob(publicKey);
+            const bytes = [];
+            for (let i = 0; i < binary.length; i++) {
+                bytes.push(binary.charCodeAt(i));
+            }
+
+            const readLength = (offset) => {
+                let length = bytes[offset];
+                let size = 1;
+
+                if (length & 0x80) {
+                    const count = length & 0x7f;
+                    if (count === 0 || count > 4 || offset + count >= bytes.length) return null;
+                    length = 0;
+                    for (let i = 0; i < count; i++) {
+                        length = (length << 8) | bytes[offset + 1 + i];
+                    }
+                    size += count;
+                }
+
+                return { length, size };
+            };
+
+            // SubjectPublicKeyInfo ::= SEQUENCE {
+            //   algorithm         AlgorithmIdentifier,
+            //   subjectPublicKey  BIT STRING containing RSAPublicKey ::= SEQUENCE { modulus INTEGER, exponent INTEGER }
+            // }
+            let offset = 0;
+            if (bytes[offset++] !== 0x30) return null;
+            let header = readLength(offset);
+            if (!header) return null;
+            offset += header.size;
+
+            if (bytes[offset++] !== 0x30) return null;
+            header = readLength(offset);
+            if (!header) return null;
+            offset += header.size + header.length;
+
+            if (bytes[offset++] !== 0x03) return null;
+            header = readLength(offset);
+            if (!header) return null;
+            offset += header.size + 1; // skip the unused-bits octet
+
+            if (bytes[offset++] !== 0x30) return null;
+            header = readLength(offset);
+            if (!header) return null;
+            offset += header.size;
+
+            if (bytes[offset++] !== 0x02) return null;
+            header = readLength(offset);
+            if (!header) return null;
+            offset += header.size;
+
+            const end = offset + header.length;
+            if (end > bytes.length) return null;
+
+            while (offset < end && bytes[offset] === 0x00) offset++; // DER sign padding
+            if (offset >= end) return null;
+
+            const leadingBits = bytes[offset].toString(2).length;
+            return (end - offset - 1) * 8 + leadingBits;
+        } catch (error) {
+            return null;
+        }
+    }
+
+    // Analyze the cryptographic primitives in a DKIM key record and list anything
+    // weak, revoked or misconfigured. RFC 8301 requires RSA keys of at least 1024
+    // bits (2048 bits recommended); RFC 6376 §3.6.1 defines the empty p= (revoked)
+    // and t=y (testing) semantics.
+    analyzeDKIMCrypto(data, selector) {
+        const crypto = {
+            keyType: null,
+            keyBits: null,
+            hashAlgorithms: [],
+            revoked: false,
+            testing: false,
+            weaknesses: []
+        };
+
+        const tags = this.parseDKIMTags(data);
+        const label = `DKIM selector '${selector}'`;
+
+        crypto.keyType = (tags.k || 'rsa').toLowerCase();
+
+        if (tags.h) {
+            crypto.hashAlgorithms = tags.h.toLowerCase().split(':').map(hash => hash.trim()).filter(Boolean);
+        }
+
+        crypto.testing = !!tags.t && tags.t.toLowerCase().indexOf('y') !== -1;
+
+        const publicKey = (tags.p || '').replace(/\s+/g, '');
+
+        if (!('p' in tags)) {
+            crypto.weaknesses.push({
+                type: 'DKIM Key Malformed',
+                risk: 'low',
+                description: `${label} does not publish a p= tag, so no public key is advertised and signatures cannot be verified.`,
+                recommendation: `Republish a complete DKIM key record for ${selector}._domainkey (RFC 6376 §3.6.1).`
+            });
+        } else if (!publicKey) {
+            crypto.revoked = true;
+            crypto.weaknesses.push({
+                type: 'DKIM Key Revoked',
+                risk: 'medium',
+                description: `${label} publishes an empty p= tag. Per RFC 6376 §3.6.1 that means the key has been revoked, so messages signed with it will fail DKIM validation.`,
+                recommendation: `Remove the revoked ${selector}._domainkey record or publish a current public key for this selector.`
+            });
+        } else if (crypto.keyType === 'ed25519') {
+            // Ed25519 keys have a fixed size and are not weak by length.
+        } else if (crypto.keyType === 'rsa') {
+            crypto.keyBits = this.getRsaKeyBits(publicKey);
+
+            if (crypto.keyBits === null) {
+                crypto.weaknesses.push({
+                    type: 'DKIM Key Not Parseable',
+                    risk: 'low',
+                    description: `${label} publishes an RSA key whose p= value could not be decoded as a DER SubjectPublicKeyInfo structure.`,
+                    recommendation: 'Verify the DKIM record is correctly formatted (RFC 6376 §3.6.1) and republish the key material from your mail provider.'
+                });
+            } else if (crypto.keyBits < 1024) {
+                crypto.weaknesses.push({
+                    type: 'Weak DKIM Key',
+                    risk: 'high',
+                    description: `${label} uses a ${crypto.keyBits}-bit RSA key, below the 1024-bit minimum required by RFC 8301. Such keys are considered factorable and are rejected by many verifiers.`,
+                    recommendation: 'Rotate to a 2048-bit DKIM key with your mail provider and publish the new key under a fresh selector.'
+                });
+            } else if (crypto.keyBits < 2048) {
+                crypto.weaknesses.push({
+                    type: 'Weak DKIM Key',
+                    risk: 'medium',
+                    description: `${label} uses a ${crypto.keyBits}-bit RSA key. RFC 8301 permits it (minimum 1024 bits) but 2048 bits is the current recommendation for DKIM signing keys.`,
+                    recommendation: 'Rotate to a 2048-bit DKIM key with your mail provider. This is required by the bulk sender rules of several mailbox providers.'
+                });
+            }
+        } else {
+            crypto.weaknesses.push({
+                type: 'Unrecognized DKIM Key Type',
+                risk: 'low',
+                description: `${label} declares key type '${crypto.keyType}', which this tool cannot size-check. Only 'rsa' and 'ed25519' are in common use.`,
+                recommendation: 'Confirm the key type is supported by your mail provider and verifiers (RFC 6376 §3.6.1, RFC 8463).'
+            });
+        }
+
+        if (crypto.hashAlgorithms.indexOf('sha1') !== -1) {
+            crypto.weaknesses.push({
+                type: 'Weak DKIM Hash Algorithm',
+                risk: 'medium',
+                description: `${label} accepts SHA-1 signatures in its h= tag. SHA-1 is deprecated for DKIM because of known collision attacks.`,
+                recommendation: 'Republish the DKIM key with h=sha256 so verifiers only accept signatures using SHA-256.'
+            });
+        }
+
+        if (crypto.testing) {
+            crypto.weaknesses.push({
+                type: 'DKIM Testing Mode',
+                risk: 'low',
+                description: `${label} is published with the t=y flag, which tells verifiers the domain is testing DKIM and that signatures should not be treated as a trust signal.`,
+                recommendation: 'Remove the t=y flag once DKIM signing has been validated end to end.'
+            });
+        }
+
+        return crypto;
     }
 
     // Identify email service based on DKIM selector patterns

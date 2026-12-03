@@ -9,6 +9,32 @@ below; drop sections that genuinely don't apply.
 
 ---
 
+## 2026-12-03 — DKIM cryptographic primitive checks
+
+**Summary:** Decode published DKIM key records and report weak, revoked or misconfigured cryptographic material as email security findings.
+
+**Why:** DKIM keys were only collected and printed, so a domain signing with a 1024-bit RSA key, a revoked key (empty `p=`) or a SHA-1-only key policy produced no signal. Requested in cyfinoid/3ptracer#17: weak cryptographic primitives such as DKIM need a heads-up.
+
+**What changed:**
+- `js/dns-analyzer.js`: Added `parseDKIMTags()`, `getRsaKeyBits()` and `analyzeDKIMCrypto()`. `parseDKIMRecord()` now attaches `parsedInfo.crypto` with the key type, RSA modulus size (decoded from the base64 DER SubjectPublicKeyInfo in `p=`), accepted hash algorithms (`h=`), testing flag (`t=`) and a list of weaknesses with risk, description and recommendation. The `p=` extraction now also matches an empty value so revoked keys are recognised.
+- `js/service-detection-engine.js`: `detectEmailSecurityIssues()` maps each DKIM weakness to an issue carrying selector, subdomain and key size, so it flows through the existing UI/PDF/XLSX issue tables.
+- `js/analysis-controller.js`: Email issues are appended instead of overwritten after the DNS/email/cloud checks. The previous assignment discarded the SPF lookup-limit, excess void-lookup and MTA-STS findings already pushed onto the array.
+- `dkim-crypto.test.cjs`: Dependency-free `node --test` suite covering 512/1024/2048-bit keys, revoked and malformed records, SHA-1 and testing flags, Ed25519 keys, undecodable material and the security-issue mapping.
+
+**How / commands run:**
+```sh
+node --test dkim-crypto.test.cjs
+node --check js/dns-analyzer.js
+node --check js/service-detection-engine.js
+node --check js/analysis-controller.js
+git diff --check
+```
+Test fixtures are real public DKIM records captured over DNS-over-HTTPS: `k1._domainkey.mailchimp.com` (1024-bit, via `dkim.mcsv.net`) and `s1._domainkey.sendgrid.net` (2048-bit); the revoked fixture matches `20230601._domainkey.gmail.com` (`v=DKIM1; k=rsa; p=`). The 512-bit and 768-bit fixtures were generated locally with `openssl genpkey`.
+
+**Verification:** 10 tests pass (10/10). Syntax checks pass on all three modified scripts. No browser end-to-end scan was run; the analysis functions are pure and were exercised directly against the fixtures.
+
+**Notes:** Thresholds follow RFC 8301 (RSA keys must be at least 1024 bits; verifiers must reject smaller) with 2048 bits as the current recommendation. DNSKEY/DS and TLSA weak-algorithm checks are natural follow-ups and are not part of this change.
+
 ## 2026-10-15 — Case-insensitive subdomain discovery
 
 **Summary:** Normalize the requested domain and provider-returned names before filtering subdomain candidates across crt.sh, SSLMate, HackerTarget, and THC.
