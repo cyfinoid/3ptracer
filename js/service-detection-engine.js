@@ -2470,6 +2470,23 @@ class ServiceDetectionEngine {
                 }
             }
         }
+
+        // Weak, revoked or misconfigured DKIM keys (RFC 6376 §3.6.1, RFC 8301)
+        if (records.DKIM) {
+            for (const dkimRecord of records.DKIM) {
+                const crypto = dkimRecord?.parsedInfo?.crypto;
+                if (!crypto || !crypto.weaknesses || crypto.weaknesses.length === 0) continue;
+
+                for (const weakness of crypto.weaknesses) {
+                    issues.push({
+                        ...weakness,
+                        selector: dkimRecord.selector || dkimRecord.parsedInfo?.selector || null,
+                        subdomain: dkimRecord.subdomain || null,
+                        keyBits: crypto.keyBits
+                    });
+                }
+            }
+        }
         
         return issues;
     }
