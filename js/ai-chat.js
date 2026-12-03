@@ -116,7 +116,7 @@ class AIChat {
                 exec: async () => this.aiAnalyzer.buildDeterministicSummary() || { message: 'No analysis context.' }
             },
             getSubdomains: {
-                description: 'Search discovered subdomains (max 25 returned). Optional filter matches the subdomain name; the total shows how many exist.',
+                description: 'Search discovered subdomains (max 25 returned). Optional filter matches the subdomain name; the total shows how many exist. Each result includes open ports from Shodan when available, so port questions (e.g. "which subdomains lack port 80") are answerable.',
                 argsSchema: { filter: 'string (optional, max 100 chars)' },
                 exec: async (args) => this.collectSubdomains(this.cleanFilterArg(args?.filter))
             },
@@ -234,7 +234,12 @@ class AIChat {
             ipCount: Array.isArray(value?.ipAddresses) ? value.ipAddresses.length : (Array.isArray(value?.ips) ? value.ips.length : (value?.ip ? 1 : 0)),
             primaryService: value?.primaryService?.name || null,
             vendor: value?.vendor?.vendor || null,
-            takeoverRisk: value?.takeover?.risk || (value?.takeover ? 'unknown' : null)
+            takeoverRisk: value?.takeover?.risk || (value?.takeover ? 'unknown' : null),
+            // Shodan InternetDB open ports (capped) - lets the agent answer
+            // port questions like "which subdomains lack port 80". Internal-IP
+            // entries carry notApplicable with a reason instead of ports.
+            ports: Array.isArray(value?.shodanInfo?.ports) ? value.shodanInfo.ports.slice(0, 10) : [],
+            scanNote: value?.shodanInfo?.notApplicable ? String(value.shodanInfo.reason || 'not scanned') : null
         }));
         const filtered = filter
             ? normalized.filter(item => String(item.name).toLowerCase().includes(String(filter).toLowerCase()))
@@ -345,9 +350,10 @@ class AIChat {
             try {
                 return await this.runAgentLoop(engine, question, handlers);
             } catch (error) {
+                if (engine.type !== 'chrome-prompt') throw error;
                 // Chrome engine failed mid-loop - fall back to an already-loaded
                 // WebLLM model instead of failing the whole question.
-                if (engine.type === 'chrome-prompt' && this.aiAnalyzer.hasWebLLMEngine()) {
+                if (this.aiAnalyzer.hasWebLLMEngine()) {
                     if (window.logger) window.logger.debug('Chrome engine failed in chat, falling back to WebLLM:', error);
                     if (typeof handlers.onStatus === 'function') {
                         handlers.onStatus('Chrome on-device engine failed - retrying with the downloaded model...');
@@ -355,11 +361,51 @@ class AIChat {
                     this.aiAnalyzer.resetPromptSession();
                     return await this.runAgentLoop({ type: 'webllm' }, question, handlers);
                 }
-                throw error;
+                // WebLLM not loaded in this session - but if the user downloaded
+                // the model before, the weights are cached and re-init is quick
+                // (no re-download). This covers the common reload case.
+                try {
+                    if (typeof handlers.onStatus === 'function') {
+                        handlers.onStatus('Chrome on-device engine failed - loading the downloaded model...');
+                    }
+                    await this.aiAnalyzer.loadWebLLM({
+                        onProgress: (p) => {
+                            if (typeof handlers.onStatus === 'function' && p?.status) handlers.onStatus(p.status);
+                        }
+                    });
+                    this.aiAnalyzer.resetPromptSession();
+                    return await this.runAgentLoop({ type: 'webllm' }, question, handlers);
+                } catch (loadError) {
+                    if (window.logger) window.logger.debug('WebLLM fallback unavailable:', loadError);
+                }
+                // No fallback possible - surface actionable guidance instead of
+                // the raw Chrome error (e.g. flag-gated model execution).
+                throw this.explainEngineError(error);
             }
         } finally {
             this.busy = false;
         }
+    }
+
+    /**
+     * Wrap a Chrome engine failure with actionable guidance. The Prompt API can
+     * report availability while execution is gated by disabled chrome://flags
+     * (observed live: "The feature flag gating model execution was disabled").
+     * @param {Error} error - Original engine error
+     * @returns {Error} Enriched error (message carries the fix)
+     */
+    explainEngineError(error) {
+        const original = error?.message || String(error);
+        if (/flag|disabled|NotSupported/i.test(original)) {
+            const wrapped = new Error(
+                `${original}. Chrome's on-device model is blocked by a disabled flag: enable "Prompt API for Gemini Nano" ` +
+                `(chrome://flags/#prompt-api-for-gemini-nano) and "Optimization Guide On Device", relaunch Chrome, ` +
+                `or click "Load model" in the AI sidebar to use the downloadable on-device model instead.`
+            );
+            wrapped.code = error.code || 'ENGINE_FLAGGED';
+            return wrapped;
+        }
+        return error;
     }
 
     /**
@@ -434,8 +480,10 @@ class AIChat {
                 // First Chrome failure under the constraint (schema rejected by
                 // this build, or a transient session error) - drop the constraint
                 // and retry the hop once; if it fails again the error propagates
-                // to ask()'s engine fallback instead of looping.
-                if (engine.type === 'chrome-prompt' && useConstraint) {
+                // to ask()'s engine fallback instead of looping. Engine-gating
+                // failures (disabled flags) are NOT constraint problems - skip
+                // the retry so they reach the engine fallback immediately.
+                if (engine.type === 'chrome-prompt' && useConstraint && !this.isEngineGatingError(promptError)) {
                     if (window.logger) window.logger.debug('Chrome prompt failed under responseConstraint, retrying without it:', promptError);
                     useConstraint = false;
                     continue;
@@ -511,6 +559,18 @@ class AIChat {
         if (!error) return false;
         return error.name === 'QuotaExceededError'
             || (typeof error.message === 'string' && /quota|context window/i.test(error.message));
+    }
+
+    /**
+     * Recognize engine-gating failures - Chrome reports the Prompt API as
+     * available but execution is blocked by a disabled flag (observed live:
+     * "The feature flag gating model execution was disabled"). These must go
+     * to the engine fallback, not the constraint retry.
+     * @param {Error} error
+     * @returns {boolean}
+     */
+    isEngineGatingError(error) {
+        return !!error && typeof error.message === 'string' && /flag|disabled/i.test(error.message);
     }
 
     buildSystemPrompt(tools) {
