@@ -32,11 +32,29 @@ class AIAnalyzer {
     }
 
     // Vendored WebLLM runtime - fetched only on demand (not precached by sw.js).
-    // MUST start with './': a dynamic import() specifier without ./, ../, / or a
-    // full URL is a bare specifier and fails with "Failed to resolve module
-    // specifier" (this exact bug shipped once - keep the regression test).
+    // NOTE: dynamic import() inside an external classic script resolves against
+    // the SCRIPT's own URL (js/ai-analyzer.js), not the document - so this path
+    // is relative to the script ('./vendor/...' = js/vendor/), and
+    // loadWebLLMModule() turns it into an absolute URL via the script element's
+    // src. Two shipped bugs are guarded by the regression test: a bare
+    // specifier fails with "Failed to resolve module specifier", and a
+    // page-relative './js/vendor/...' resolves to js/js/vendor/... (404).
     static get WEBLLM_URL() {
-        return './js/vendor/web-llm.esm.js';
+        return './vendor/web-llm.esm.js';
+    }
+
+    /**
+     * Resolve the vendored WebLLM bundle to an absolute URL, anchored on the
+     * ai-analyzer.js script element's own src (falls back to the document
+     * base if the element cannot be found). Immune to which page loads it.
+     * @returns {string} Absolute module URL
+     */
+    static resolveWebLLMUrl() {
+        const scriptEl = typeof document !== 'undefined'
+            ? document.querySelector('script[src*="ai-analyzer"]')
+            : null;
+        const base = scriptEl?.src || (typeof document !== 'undefined' ? document.baseURI : '');
+        return new URL(AIAnalyzer.WEBLLM_URL, base).href;
     }
 
     // Model catalog - default first; bigger options can be exposed later
@@ -483,7 +501,7 @@ class AIAnalyzer {
         if (this.webllmLoader) {
             return await this.webllmLoader();
         }
-        return await import(AIAnalyzer.WEBLLM_URL);
+        return await import(AIAnalyzer.resolveWebLLMUrl());
     }
 
     /**
