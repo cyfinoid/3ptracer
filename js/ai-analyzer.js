@@ -31,9 +31,12 @@ class AIAnalyzer {
         this.maxDigestChars = 12000;
     }
 
-    // Vendored WebLLM runtime - fetched only on demand (not precached by sw.js)
+    // Vendored WebLLM runtime - fetched only on demand (not precached by sw.js).
+    // MUST start with './': a dynamic import() specifier without ./, ../, / or a
+    // full URL is a bare specifier and fails with "Failed to resolve module
+    // specifier" (this exact bug shipped once - keep the regression test).
     static get WEBLLM_URL() {
-        return 'js/vendor/web-llm.esm.js';
+        return './js/vendor/web-llm.esm.js';
     }
 
     // Model catalog - default first; bigger options can be exposed later
