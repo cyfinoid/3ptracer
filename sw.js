@@ -140,7 +140,12 @@ self.addEventListener('fetch', (event) => {
 
 // Cache-first strategy
 async function cacheFirst(request) {
-    const cachedResponse = await caches.match(request);
+    // ignoreSearch: the app loads assets with ?v=X.Y.Z cache-busting queries
+    // while the precache stores bare paths - without this, EVERY query-variant
+    // request missed the cache offline and the app could not boot at all.
+    // Safe because CACHE_NAME is bumped alongside ?v, so a cache generation
+    // only ever holds one file version.
+    const cachedResponse = await caches.match(request, { ignoreSearch: true });
     if (cachedResponse) {
         return cachedResponse;
     }
@@ -166,7 +171,7 @@ async function networkFirst(request) {
         return networkResponse;
     } catch (error) {
         console.log('[SW] Network failed, trying cache:', error);
-        const cachedResponse = await caches.match(request);
+        const cachedResponse = await caches.match(request, { ignoreSearch: true });
         if (cachedResponse) {
             return cachedResponse;
         }

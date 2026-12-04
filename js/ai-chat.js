@@ -585,11 +585,20 @@ class AIChat {
      * Wrap a Chrome engine failure with actionable guidance. The Prompt API can
      * report availability while execution is gated by disabled chrome://flags
      * (observed live: "The feature flag gating model execution was disabled").
+     * Offline comes first: a cached-model re-init attempt that fails while
+     * offline must say so, not "download failed".
      * @param {Error} error - Original engine error
      * @returns {Error} Enriched error (message carries the fix)
      */
     explainEngineError(error) {
         const original = error?.message || String(error);
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            const wrapped = new Error(
+                `${original}. You appear to be offline. Scans already saved in this browser still work, and a previously downloaded model can be loaded from your browser's cache - but a model that was never downloaded can only be fetched while online.`
+            );
+            wrapped.code = 'OFFLINE';
+            return wrapped;
+        }
         if (/flag|disabled|NotSupported/i.test(original)) {
             const wrapped = new Error(
                 `${original}. Chrome's on-device model is blocked by a disabled flag: enable "Prompt API for Gemini Nano" ` +
@@ -603,18 +612,20 @@ class AIChat {
     }
 
     /**
-     * Pick the chat engine: an already-loaded WebLLM model is preferred over a
-     * Chrome engine that still needs its one-time download (mid-chat downloads
-     * are disruptive); Chrome Prompt API when available wins overall (best
-     * tool-use quality).
+     * Pick the chat engine. A deliberately loaded portable model wins first:
+     * it is known-good, needs no download, and - critically - works offline
+     * (weights live in the browser cache). Chrome built-in AI is preferred
+     * only when nothing is loaded: 'available'/'downloading' gives the best
+     * tool-use quality; 'downloadable' means Chrome would fetch its model on
+     * first use (requires network - not viable offline).
      */
     async acquireEngine() {
         const engines = await this.aiAnalyzer.detectEngines();
-        if (engines.chromePrompt === 'available' || engines.chromePrompt === 'downloading') {
-            return { type: 'chrome-prompt' };
-        }
         if (this.aiAnalyzer.hasWebLLMEngine()) {
             return { type: 'webllm' };
+        }
+        if (engines.chromePrompt === 'available' || engines.chromePrompt === 'downloading') {
+            return { type: 'chrome-prompt' };
         }
         if (engines.chromePrompt === 'downloadable') {
             return { type: 'chrome-prompt' };
@@ -881,7 +892,9 @@ class AIChat {
             if (btn) btn.style.display = 'none';
             setTimeout(() => { if (card) card.style.display = 'none'; }, 1500);
         } catch (error) {
-            if (error.code === 'NO_WEBGPU') {
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                set('You are offline. The model can only be downloaded while online - once downloaded, it works offline from your browser cache.');
+            } else if (error.code === 'NO_WEBGPU') {
                 set('WebGPU is not available in this browser - the downloadable model cannot run here. Use Chrome with built-in AI instead.');
             } else {
                 set(`Model download failed: ${error.message}`);
