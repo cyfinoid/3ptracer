@@ -576,6 +576,10 @@ function toggleAISidebar() {
         if (window.aiChat && typeof window.aiChat.refreshFindingsView === 'function') {
             window.aiChat.refreshFindingsView();
         }
+        // Surface the model loader in the chat area when no engine is usable
+        if (window.aiChat && typeof window.aiChat.refreshEngineAvailabilityUI === 'function') {
+            window.aiChat.refreshEngineAvailabilityUI();
+        }
         // Autofocus the chat input on desktop (on mobile the on-screen keyboard
         // would cover half the drawer)
         const inputEl = document.getElementById('aiChatInput');

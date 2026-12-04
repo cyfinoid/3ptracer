@@ -817,6 +817,80 @@ class AIChat {
     // ==========================================
 
     /**
+     * Show or hide the in-chat engine card based on what is actually usable:
+     * hidden when the WebLLM model is loaded or Chrome built-in AI is ready;
+     * visible (with a Load-model button) when no engine exists. Chrome
+     * reporting 'downloadable' gets an informational variant - the built-in
+     * model can be fetched by simply sending a message.
+     */
+    async refreshEngineAvailabilityUI() {
+        const card = document.getElementById('aiEngineCard');
+        if (!card) return;
+        let engines = null;
+        try {
+            engines = await this.aiAnalyzer.detectEngines();
+        } catch (error) {
+            engines = null;
+        }
+        const chromeReady = engines && (engines.chromePrompt === 'available' || engines.chromePrompt === 'downloading');
+        if (this.aiAnalyzer.hasWebLLMEngine() || chromeReady) {
+            card.style.display = 'none';
+            return;
+        }
+        const text = document.getElementById('aiEngineCardText');
+        if (text) {
+            text.textContent = engines && engines.chromePrompt === 'downloadable'
+                ? "Chrome's built-in AI can be fetched on demand - just send a message and Chrome will download its on-device model (one-time). Or load the portable model below."
+                : 'No on-device AI engine is available yet. Load a small model (~210 MB) that runs entirely in your browser to start chatting.';
+        }
+        card.style.display = 'block';
+    }
+
+    /**
+     * Force-show the engine card with a specific message (e.g. after a
+     * flag-gated failure) and open the tools section behind it.
+     * @param {string} message
+     */
+    showEngineCard(message) {
+        const card = document.getElementById('aiEngineCard');
+        if (!card) return;
+        const text = document.getElementById('aiEngineCardText');
+        if (text) text.textContent = message;
+        card.style.display = 'block';
+        const box = document.getElementById('aiToolsBox');
+        if (box) box.open = true;
+        card.scrollIntoView({ block: 'nearest' });
+    }
+
+    /**
+     * Handle the engine card's Load-model button: loads the portable model
+     * with progress in the card itself, then hides the card on success.
+     */
+    async handleEngineCardLoad() {
+        const card = document.getElementById('aiEngineCard');
+        const statusEl = document.getElementById('aiEngineCardStatus');
+        const btn = document.getElementById('aiEngineCardLoad');
+        const set = (t) => { if (statusEl) statusEl.textContent = t; };
+        if (btn) btn.disabled = true;
+        set('Loading WebLLM runtime...');
+        try {
+            await this.aiAnalyzer.loadWebLLM({
+                onProgress: (p) => set(p?.status || 'Loading...')
+            });
+            set('Model ready - chat away. Nothing left your browser.');
+            if (btn) btn.style.display = 'none';
+            setTimeout(() => { if (card) card.style.display = 'none'; }, 1500);
+        } catch (error) {
+            if (error.code === 'NO_WEBGPU') {
+                set('WebGPU is not available in this browser - the downloadable model cannot run here. Use Chrome with built-in AI instead.');
+            } else {
+                set(`Model download failed: ${error.message}`);
+            }
+            if (btn) btn.disabled = false;
+        }
+    }
+
+    /**
      * Handle the chat send button / Enter key.
      */
     async handleSend() {
@@ -844,6 +918,17 @@ class AIChat {
         } catch (error) {
             statusEl.remove();
             this.appendChatLine(logEl, 'error', error.message);
+            // Engine-related dead ends must surface their fix in the chat
+            // area itself - not hidden inside a collapsed section.
+            if (error.code === 'NO_ENGINE') {
+                this.showEngineCard('No on-device AI engine is available yet. Load a small model (~210 MB) that runs entirely in your browser to start chatting.');
+            } else if (error.code === 'ENGINE_FLAGGED') {
+                this.showEngineCard("Chrome's on-device model is blocked by a disabled flag. Load the portable model below instead, or enable chrome://flags/#prompt-api-for-gemini-nano and relaunch Chrome.");
+            } else if (this.isEngineGatingError(error)) {
+                this.showEngineCard("Chrome's on-device model is unavailable (feature flag disabled). Load the portable model below to keep chatting.");
+            } else {
+                this.refreshEngineAvailabilityUI();
+            }
         }
 
         this.updateBudgetDisplay();

@@ -3103,3 +3103,22 @@ body.ai-sidebar-open .ai-sidebar-backdrop {
     font-family: inherit;
     cursor: pointer;
 }
+
+/* In-chat engine card: surfaces the model loader inside the chat area when
+   no usable engine exists (instead of hiding it in a collapsed section) */
+.ai-engine-card {
+    padding: 10px 12px;
+    background: var(--card-bg);
+    border: 1px solid var(--border-color);
+    border-left: 4px solid var(--accent-yellow);
+    border-radius: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.ai-engine-card-text {
+    color: var(--text-secondary);
+    font-size: 0.82em;
+    word-break: break-word;
+}
