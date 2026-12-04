@@ -602,6 +602,112 @@ function closeAISidebar() {
  * report, refill the AI sidebar summary/chat, and re-wire exports. Skipped
  * when the URL requests a specific domain (a fresh analysis takes over).
  */
+/**
+ * Render a stored analysis record: AI contexts, report, rehydrated
+ * DataProcessor, banner, chat session, and export wiring. Shared by the
+ * automatic last-scan restore and the stored-analyses dropdown.
+ * @param {Object} record - StorageManager analysis record (Maps revived)
+ */
+async function loadAndDisplayAnalysis(record) {
+    // AI contexts must be set BEFORE rendering - the sidebar summary is
+    // refreshed from them during displayResults.
+    if (window.aiAnalyzer) {
+        window.aiAnalyzer.setContext(record.processedData, record.securityResults || {}, record.interestingFindings || []);
+    }
+    if (window.aiChat) {
+        window.aiChat.setContext(record.processedData, record.securityResults || {}, null, record.id);
+    }
+
+    // Rehydrate the DataProcessor from the stored Maps BEFORE rendering so
+    // data-processor derived sections (CNAME mappings, Other Services
+    // grouping) and the data-processor backed export sections keep working
+    // on the restored report. A new analysis clears this state via
+    // clearInternalState().
+    const dataProcessor = app.analysisController?.dataProcessor;
+    if (dataProcessor && record.processedData.services instanceof Map) {
+        dataProcessor.clearProcessedData();
+        dataProcessor.processedData.services = record.processedData.services;
+        dataProcessor.processedData.subdomains = record.processedData.subdomains instanceof Map ? record.processedData.subdomains : new Map();
+        dataProcessor.processedData.redirectsToMain = record.processedData.redirectsToMain || [];
+        dataProcessor.processedData.historicalRecords = record.processedData.historicalRecords || [];
+        dataProcessor.processedData.dnsRecords = record.processedData.dnsRecords || [];
+    }
+    const enhancedProcessedData = {
+        ...record.processedData,
+        dataProcessor: dataProcessor || undefined
+    };
+
+    window.uiRenderer.displayResults(
+        enhancedProcessedData,
+        record.securityResults || {},
+        record.interestingFindings || [],
+        [],
+        false
+    );
+    window.uiRenderer.showRestoredBanner(record.domain, record.analyzedAt);
+
+    if (window.aiChat) {
+        await window.aiChat.loadSession();
+    }
+
+    if (window.exportManager) {
+        window.exportManager.setAnalysisData(enhancedProcessedData, record.securityResults || {}, record.domain, record.interestingFindings || []);
+    }
+    if (window.logger) window.logger.debug(`Restored stored analysis of ${record.domain} from ${record.analyzedAt}`);
+}
+
+/**
+ * Populate the stored-analyses dropdown from IndexedDB and select the given
+ * analysis (or the newest). Shows the bar only when at least one scan exists.
+ * @param {number|string|undefined} selectedId - Analysis id to select
+ */
+async function refreshStoredAnalysesDropdown(selectedId) {
+    const bar = document.getElementById('storedAnalysesBar');
+    const select = document.getElementById('storedAnalysesSelect');
+    if (!bar || !select || !window.storageManager) return;
+    try {
+        await window.storageManager.init();
+        const list = await window.storageManager.listAnalyses(20);
+        if (!list.length) {
+            bar.style.display = 'none';
+            select.innerHTML = '';
+            return;
+        }
+        select.innerHTML = list.map(r => {
+            const label = `${r.domain} — ${r.analysisMode} — ${String(r.analyzedAt).slice(0, 16).replace('T', ' ')}`;
+            return `<option value="${r.id}">${window.CommonUtils.escapeHtml(label)}</option>`;
+        }).join('');
+        bar.style.display = 'block';
+        const wanted = (selectedId !== undefined && selectedId !== null)
+            ? list.find(r => r.id === Number(selectedId))
+            : list[0]; // newest when unspecified
+        if (wanted) select.value = String(wanted.id);
+    } catch (error) {
+        if (window.logger) window.logger.debug('Stored-analyses dropdown refresh failed:', error);
+    }
+}
+
+/**
+ * Load a specific stored analysis from the dropdown.
+ * @param {string} idStr - Analysis record id (string from <select> value)
+ */
+async function loadStoredAnalysis(idStr) {
+    const id = Number(idStr);
+    if (!id || !window.storageManager) return;
+    if (analysisInProgress) return; // a fresh analysis owns the report
+    try {
+        const record = await window.storageManager.loadAnalysis(id);
+        if (!record || !record.processedData) return;
+        await loadAndDisplayAnalysis(record);
+        if (window.logger) window.logger.debug(`Loaded stored analysis #${id} (${record.domain})`);
+    } catch (error) {
+        // A failed dropdown switch must be visible - silent failure leaves the
+        // user staring at an unchanged report.
+        console.warn('⚠️ Stored analysis load failed:', error);
+    }
+}
+window.loadStoredAnalysis = loadStoredAnalysis;
+
 async function restoreLastAnalysis() {
     try {
         if (!window.storageManager || !window.uiRenderer) return;
@@ -610,64 +716,34 @@ async function restoreLastAnalysis() {
         if (!record || !record.processedData) return;
         if (analysisInProgress) return; // a fresh analysis already started
 
-        // AI contexts must be set BEFORE rendering - the sidebar summary is
-        // refreshed from them during displayResults.
-        if (window.aiAnalyzer) {
-            window.aiAnalyzer.setContext(record.processedData, record.securityResults || {}, record.interestingFindings || []);
-        }
-        if (window.aiChat) {
-            window.aiChat.setContext(record.processedData, record.securityResults || {}, null, record.id);
-        }
-
-        // Rehydrate the DataProcessor from the stored Maps BEFORE rendering so
-        // data-processor derived sections (CNAME mappings, Other Services
-        // grouping) and the data-processor backed export sections keep working
-        // on the restored report. A new analysis clears this state via
-        // clearInternalState().
-        const dataProcessor = app.analysisController?.dataProcessor;
-        if (dataProcessor && record.processedData.services instanceof Map) {
-            dataProcessor.clearProcessedData();
-            dataProcessor.processedData.services = record.processedData.services;
-            dataProcessor.processedData.subdomains = record.processedData.subdomains instanceof Map ? record.processedData.subdomains : new Map();
-            dataProcessor.processedData.redirectsToMain = record.processedData.redirectsToMain || [];
-            dataProcessor.processedData.historicalRecords = record.processedData.historicalRecords || [];
-            dataProcessor.processedData.dnsRecords = record.processedData.dnsRecords || [];
-        }
-        const enhancedProcessedData = {
-            ...record.processedData,
-            dataProcessor: dataProcessor || undefined
-        };
-
-        window.uiRenderer.displayResults(
-            enhancedProcessedData,
-            record.securityResults || {},
-            record.interestingFindings || [],
-            [],
-            false
-        );
-        window.uiRenderer.showRestoredBanner(record.domain, record.analyzedAt);
-
-        if (window.aiChat) {
-            await window.aiChat.loadSession();
-        }
-
-        if (window.exportManager) {
-            window.exportManager.setAnalysisData(enhancedProcessedData, record.securityResults || {}, record.domain, record.interestingFindings || []);
-        }
-        if (window.logger) window.logger.debug(`Restored stored analysis of ${record.domain} from ${record.analyzedAt}`);
+        await loadAndDisplayAnalysis(record);
+        refreshStoredAnalysesDropdown(record.id);
     } catch (error) {
         if (window.logger) window.logger.debug('Stored analysis restore failed:', error);
     }
 }
 
+// Listen for persisted analyses so the stored-analyses dropdown stays current
+window.addEventListener('3ptracer:analysis-persisted', function(event) {
+    const id = event.detail && event.detail.id;
+    if (typeof refreshStoredAnalysesDropdown === 'function') {
+        refreshStoredAnalysesDropdown(id);
+    }
+});
+
 // Initialize app when DOM is ready
 document.addEventListener('DOMContentLoaded', function() {
     // L3: Register service worker for PWA
     registerServiceWorker();
-    
+
     // M4: Setup keyboard shortcuts
     setupKeyboardShortcuts();
-    
+
+    // Populate the stored-analyses dropdown (bar stays hidden when empty)
+    if (typeof refreshStoredAnalysesDropdown === 'function') {
+        refreshStoredAnalysesDropdown();
+    }
+
     const domainInput = document.getElementById('domain');
     
     if (domainInput) {

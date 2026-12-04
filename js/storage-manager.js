@@ -170,6 +170,7 @@ class StorageManager {
             record.id = ++this.memoryAutoId.analysis_results;
             this.memory.analysis_results.push(record);
             this.trimAnalysesMemory();
+            this.notifyAnalysisPersisted(record);
             return record.id;
         }
         const id = await new Promise((resolve, reject) => {
@@ -179,7 +180,24 @@ class StorageManager {
             request.onerror = () => reject(request.error);
         });
         await this.trimAnalyses();
+        this.notifyAnalysisPersisted({ id, ...record });
         return id;
+    }
+
+    /**
+     * Notify the UI that an analysis was persisted (stored-analyses dropdown
+     * listens for this). Never throws - listeners are best-effort.
+     * @private
+     */
+    notifyAnalysisPersisted(record) {
+        if (typeof window === 'undefined' || !window.dispatchEvent) return;
+        try {
+            window.dispatchEvent(new CustomEvent('3ptracer:analysis-persisted', {
+                detail: { id: record.id, domain: record.domain }
+            }));
+        } catch (error) {
+            if (window.logger) window.logger.debug('StorageManager: persist notification failed:', error);
+        }
     }
 
     /**

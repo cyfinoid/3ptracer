@@ -1157,6 +1157,8 @@ class AnalysisController {
         let analysisId = null;
         if (window.storageManager) {
             try {
+                // saveAnalysis dispatches 3ptracer:analysis-persisted, which
+                // keeps the stored-analyses dropdown current.
                 analysisId = await window.storageManager.saveAnalysis({
                     domain: domain,
                     analysisMode: processedData.analysisMode || 'standard',

@@ -2277,11 +2277,15 @@ class DNSAnalyzer {
                 }
             });
             
-            // InternetDB returns 404 for IPs with no data - this is normal
+            // InternetDB returns 404 for IPs with no data - this is normal, but
+            // the reason must reach the AI tools/UI: empty ports otherwise read
+            // as "confirmed closed" when it really means "not indexed".
             if (response.status === 404) {
                 console.log(`ℹ️ No Shodan InternetDB data for IP: ${ip}`);
                 return {
                     ip: ip,
+                    notApplicable: true,
+                    reason: 'IP not indexed by Shodan InternetDB',
                     ports: [],
                     hostnames: [],
                     cpes: [],
@@ -2290,14 +2294,26 @@ class DNSAnalyzer {
                     hasData: false
                 };
             }
-            
+
             if (!response.ok) {
+                // Non-404 failures (rate limit 429, 5xx) - surface as a reason
+                // instead of null so the data gap is explainable downstream.
                 console.warn(`⚠️ Shodan InternetDB returned ${response.status} for ${ip}`);
-                return null;
+                return {
+                    ip: ip,
+                    notApplicable: true,
+                    reason: `Shodan lookup failed (HTTP ${response.status})`,
+                    ports: [],
+                    hostnames: [],
+                    cpes: [],
+                    vulns: [],
+                    tags: [],
+                    hasData: false
+                };
             }
-            
+
             const data = await response.json();
-            
+
             // Normalize the response
             const result = {
                 ip: data.ip || ip,
@@ -2324,7 +2340,17 @@ class DNSAnalyzer {
             
         } catch (error) {
             console.warn(`⚠️ Shodan InternetDB lookup failed for ${ip}:`, error.message);
-            return null;
+            return {
+                ip: ip,
+                notApplicable: true,
+                reason: 'Shodan lookup failed (network error)',
+                ports: [],
+                hostnames: [],
+                cpes: [],
+                vulns: [],
+                tags: [],
+                hasData: false
+            };
         }
     }
     
