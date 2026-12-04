@@ -7,7 +7,7 @@
     <!-- L3: PWA Manifest -->
     <link rel="manifest" href="manifest.json">
     <meta name="theme-color" content="#667eea">
-    <link rel="stylesheet" href="css/style.css?v=1.2.1">
+    <link rel="stylesheet" href="css/style.css?v=1.2.2">
     <!-- Plausible analytics - SRI pinned (static script, ACAO:* verified 2026-12-03). If Plausible rotates the file, remove/refresh the hash. -->
     <script defer data-domain="cyfinoid.github.io" src="https://plausible.io/js/script.outbound-links.js" integrity="sha384-uXTQ+47CtIGWWu25nerJf47HLiVSOMPfWh9K79HFc16EuhYhvMHIiDwin5FZlcJX" crossorigin="anonymous"></script>
     <script>window.plausible = window.plausible || function() { (window.plausible.q = window.plausible.q || []).push(arguments) }</script>
@@ -246,7 +246,7 @@
     </div>
 
     <!-- AI Assistant Sidebar (Issue #15/#18 UI rework) -->
-    <button id="aiSidebarToggle" class="ai-sidebar-fab" onclick="toggleAISidebar()" aria-controls="aiSidebar" aria-expanded="false" aria-label="Toggle AI Assistant" title="AI Assistant">🤖</button>
+    <button id="aiSidebarToggle" class="ai-sidebar-fab" style="position: fixed; right: 20px; bottom: 20px; left: auto;" onclick="toggleAISidebar()" aria-controls="aiSidebar" aria-expanded="false" aria-label="Toggle AI Assistant" title="AI Assistant">🤖</button>
     <div id="aiSidebarBackdrop" class="ai-sidebar-backdrop" onclick="closeAISidebar()" aria-hidden="true"></div>
     <aside id="aiSidebar" class="ai-sidebar" role="complementary" aria-label="On-device AI Assistant" aria-hidden="true">
         <div class="ai-sidebar-header">
@@ -254,44 +254,45 @@
             <button class="ai-sidebar-close" onclick="closeAISidebar()" aria-label="Close AI Assistant">✕</button>
         </div>
         <div class="ai-sidebar-body">
-            <p class="ai-sidebar-privacy">
-                Runs entirely in your browser (Chrome built-in AI, or a small model you download once).
-                Your analysis data never leaves this device.
-            </p>
-            <div id="aiSidebarStatus" class="ai-sidebar-status">Run an analysis to get started.</div>
-
-            <div class="ai-sidebar-card">
-                <div class="ai-sidebar-card-title">Exposure Summary (deterministic, no AI)</div>
-                <ul id="aiSummaryList" class="ai-summary-list">
-                    <li>Run an analysis to populate the summary.</li>
-                </ul>
-            </div>
-
-            <div class="ai-sidebar-actions">
-                <button id="aiSummaryButton" class="ai-btn ai-btn-primary" onclick="window.aiAnalyzer && window.aiAnalyzer.handleGenerateSummaryClick()">✨ Generate AI summary</button>
-                <button id="aiModelButton" class="ai-btn ai-btn-ghost" onclick="window.aiAnalyzer && window.aiAnalyzer.handleLoadModelClick()">⬇ Load model (~210 MB)</button>
-                <button id="aiModelDeleteButton" class="ai-btn ai-btn-ghost" onclick="window.aiAnalyzer && window.aiAnalyzer.handleDeleteModelClick()">🗑 Delete cached model</button>
-            </div>
-            <div id="aiSummaryStatus" class="ai-sidebar-note"></div>
-            <div id="aiModelStatus" class="ai-sidebar-note"></div>
-            <div id="aiSummaryOutput" class="ai-summary-output" style="display:none;"></div>
-
-            <div class="ai-chat-section">
-                <div class="ai-sidebar-card-title">💬 Ask about this analysis
-                    <span id="aiChatBudget">DNS lookups left in budget: 10</span>
-                </div>
+            <div class="ai-chat-area">
+                <div id="aiSidebarStatus" class="ai-sidebar-status">Run an analysis to get started.</div>
+                <div id="aiChatLog" class="ai-chat-log"></div>
                 <div class="ai-chat-input-row">
                     <input id="aiChatInput" type="text" placeholder="e.g. Which vendor hosts the most subdomains?"
                         onkeydown="if(event.key==='Enter'&&window.aiChat)window.aiChat.handleSend()" />
                     <button id="aiChatSend" class="ai-btn ai-btn-primary" onclick="window.aiChat && window.aiChat.handleSend()">Ask</button>
                 </div>
-                <div id="aiChatLog" class="ai-chat-log"></div>
                 <div class="ai-chat-footer">
-                    <button id="aiChatClear" class="ai-btn ai-btn-ghost" onclick="window.aiChat && window.aiChat.handleClearChat()">🧹 Clear chat</button>
+                    <span id="aiChatBudget">DNS lookups left in budget: 10</span>
+                    <button id="aiChatClear" class="ai-btn ai-btn-ghost ai-btn-small" onclick="window.aiChat && window.aiChat.handleClearChat()">🧹 Clear</button>
                 </div>
             </div>
 
-            <details id="aiFindingsBox" class="ai-findings-box">
+            <details class="ai-sidebar-details">
+                <summary>⚙️ Assistant tools, model &amp; summaries</summary>
+                <div class="ai-details-body">
+                    <p class="ai-sidebar-privacy">
+                        Runs entirely in your browser (Chrome built-in AI, or a small model you download once).
+                        Your analysis data never leaves this device.
+                    </p>
+                    <div class="ai-sidebar-card">
+                        <div class="ai-sidebar-card-title">Exposure Summary (deterministic, no AI)</div>
+                        <ul id="aiSummaryList" class="ai-summary-list">
+                            <li>Run an analysis to populate the summary.</li>
+                        </ul>
+                    </div>
+                    <div class="ai-sidebar-actions">
+                        <button id="aiSummaryButton" class="ai-btn ai-btn-primary" onclick="window.aiAnalyzer && window.aiAnalyzer.handleGenerateSummaryClick()">✨ Generate AI summary</button>
+                        <button id="aiModelButton" class="ai-btn ai-btn-ghost" onclick="window.aiAnalyzer && window.aiAnalyzer.handleLoadModelClick()">⬇ Load model (~210 MB)</button>
+                        <button id="aiModelDeleteButton" class="ai-btn ai-btn-ghost" onclick="window.aiAnalyzer && window.aiAnalyzer.handleDeleteModelClick()">🗑 Delete cached model</button>
+                    </div>
+                    <div id="aiSummaryStatus" class="ai-sidebar-note"></div>
+                    <div id="aiModelStatus" class="ai-sidebar-note"></div>
+                    <div id="aiSummaryOutput" class="ai-summary-output" style="display:none;"></div>
+                </div>
+            </details>
+
+            <details id="aiFindingsBox" class="ai-sidebar-details">
                 <summary>📌 Stored AI findings</summary>
                 <div id="aiFindingsList" class="ai-findings-list"></div>
             </details>
@@ -312,19 +313,19 @@
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" integrity="sha512-h9FcoyWjHcOcmEVkxOfTLnmZFWIH0iZhZT1H2TbOq55xssQGEJHEaIm+PgoUaZbRvQTNTluNOEfb1ZRy6D3BOw==" crossorigin="anonymous" referrerpolicy="no-referrer" />
     <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js" integrity="sha512-puJW3E/qXDqYp9IfhAI54BJEaWIfloJ7JWs7OeD5i6ruC9JZL1gERT1wjtwXFlh7CjE7ZJ+/vcRZRkIYIb6p4g==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
 
-    <script src="js/common.js?v=1.2.1"></script>
-    <script src="js/logger.js?v=1.2.1"></script>
-    <script src="js/storage-manager.js?v=1.2.1"></script>
-    <script src="js/export-manager.js?v=1.2.1"></script>
-    <script src="js/dns-analyzer.js?v=1.2.1"></script>
-    <script src="js/service-detection-engine.js?v=1.2.1"></script>
-    <script src="js/data-processor.js?v=1.2.1"></script>
-    <script src="js/ui-renderer.js?v=1.2.1"></script>
-    <script src="js/analysis-controller.js?v=1.2.1"></script>
-    <script src="js/ai-analyzer.js?v=1.2.1"></script>
-    <script src="js/ai-chat.js?v=1.2.1"></script>
-    <script src="js/visualizer.js?v=1.2.1"></script>
-    <script src="js/app.js?v=1.2.1"></script>
-    <script src="js/theme-toggle.js?v=1.2.1"></script>
+    <script src="js/common.js?v=1.2.2"></script>
+    <script src="js/logger.js?v=1.2.2"></script>
+    <script src="js/storage-manager.js?v=1.2.2"></script>
+    <script src="js/export-manager.js?v=1.2.2"></script>
+    <script src="js/dns-analyzer.js?v=1.2.2"></script>
+    <script src="js/service-detection-engine.js?v=1.2.2"></script>
+    <script src="js/data-processor.js?v=1.2.2"></script>
+    <script src="js/ui-renderer.js?v=1.2.2"></script>
+    <script src="js/analysis-controller.js?v=1.2.2"></script>
+    <script src="js/ai-analyzer.js?v=1.2.2"></script>
+    <script src="js/ai-chat.js?v=1.2.2"></script>
+    <script src="js/visualizer.js?v=1.2.2"></script>
+    <script src="js/app.js?v=1.2.2"></script>
+    <script src="js/theme-toggle.js?v=1.2.2"></script>
 </body>
 </html> 

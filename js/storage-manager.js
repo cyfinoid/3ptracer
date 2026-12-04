@@ -203,6 +203,24 @@ class StorageManager {
     }
 
     /**
+     * Load one stored analysis by id, with Maps revived.
+     * @param {number} id
+     * @returns {Promise<Object|null>}
+     */
+    async loadAnalysis(id) {
+        await this.init();
+        if (this.useMemory) {
+            return this.deserializeAnalysis(this.memory.analysis_results.find(r => r.id === id) || null);
+        }
+        return await new Promise((resolve, reject) => {
+            const tx = this.db.transaction(this.stores.analysis, 'readonly');
+            const request = tx.objectStore(this.stores.analysis).get(Number(id));
+            request.onsuccess = () => resolve(this.deserializeAnalysis(request.result || null));
+            request.onerror = () => reject(request.error);
+        });
+    }
+
+    /**
      * List stored analyses (metadata only, newest first).
      * @param {number} limit
      * @returns {Promise<Array<{id, domain, analysisMode, analyzedAt}>>}

@@ -1142,6 +1142,11 @@ class AnalysisController {
     // the sidebar chat and summary survive page reloads.
     async finalizeAI(processedData, securityResults, domain) {
         const interestingFindings = this.getInterestingFindings(processedData);
+        // Stamp the domain onto the processed data: the AI summary, chat
+        // session records, and sidebar status all read stats.domain /
+        // processedData.domain, which the pipeline itself does not populate.
+        processedData.domain = domain;
+        if (processedData.stats) processedData.stats.domain = domain;
         let analysisId = null;
         if (window.storageManager) {
             try {

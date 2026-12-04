@@ -295,7 +295,12 @@ class UIRenderer {
             if (summary.sovereigntyCountries !== null) {
                 summaryRows.push(`Infrastructure spread over <strong>${escape(summary.sovereigntyCountries)}</strong> countries`);
             }
-            if (statusEl) statusEl.textContent = `Context: ${summary.domain || 'unknown domain'} — your data stays on this device.`;
+            if (statusEl) {
+                const contextDomain = summary.domain
+                    || window.exportManager?.analysisData?.domain
+                    || 'unknown domain';
+                statusEl.textContent = `Context: ${contextDomain} — your data stays on this device.`;
+            }
         } else {
             summaryRows.push('Run an analysis to populate the summary.');
         }

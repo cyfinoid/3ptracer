@@ -43,8 +43,16 @@ class AIChat {
         // chat and summary survive page reloads.
         this.analysisId = null;
         this.transcript = [];
-        // Smaller models get a reduced tool set (multi-step tool use is unreliable)
-        this.webllmToolNames = ['getStats', 'getSubdomains', 'lookupDNS', 'storeFinding', 'listFindings'];
+        // Smaller models get a reduced tool set (multi-step tool use is
+        // unreliable) - but it must still cover the core read-only questions:
+        // stats, scan summary, services, subdomains (with ports), security
+        // issues, email posture, budgeted DNS lookups, and findings I/O.
+        // Complex-args tools (compareScans) and listScans stay excluded.
+        this.webllmToolNames = [
+            'getStats', 'getScanSummary', 'getServices', 'getSubdomains',
+            'getSecurityIssues', 'getEmailSecurity', 'lookupDNS',
+            'storeFinding', 'listFindings'
+        ];
     }
 
     /**
@@ -110,6 +118,11 @@ class AIChat {
                 argsSchema: {},
                 exec: async () => this.collectVendorServices()
             },
+            getServices: {
+                description: 'List detected third-party services (max 25 returned, with total). Optional vendor or name filter (e.g. "AWS", "Google", "email"). Each service includes its category and the subdomains using it.',
+                argsSchema: { vendor: 'string (optional, max 100 chars)' },
+                exec: async (args) => this.collectServices(this.cleanFilterArg(args?.vendor))
+            },
             getScanSummary: {
                 description: 'Get the deterministic exposure summary of the current analysis (counts, top vendors, risk counts, email posture).',
                 argsSchema: {},
@@ -149,6 +162,11 @@ class AIChat {
                 description: 'List previously stored analyses of this browser (id, domain, mode, timestamp), newest first. Read-only.',
                 argsSchema: {},
                 exec: async () => (window.storageManager ? window.storageManager.listAnalyses(20) : [])
+            },
+            compareScans: {
+                description: 'Compare two stored analyses (defaults: the two most recent). Returns subdomains added/removed between them and open-port changes per subdomain. Read-only.',
+                argsSchema: { scanIdA: 'number (optional, older scan)', scanIdB: 'number (optional, newer scan)' },
+                exec: async (args) => this.compareScans(args?.scanIdA, args?.scanIdB)
             },
             getEmailSecurity: {
                 description: 'Get email security posture (SPF, DNSSEC, DANE, MTA-STS).',
@@ -219,6 +237,96 @@ class AIChat {
         return result;
     }
 
+    /**
+     * List services with the subdomains that use them (row-budgeted).
+     * Live shape: services Map entries carry {name, category, sourceSubdomains}.
+     * @param {string|undefined} vendor - Vendor or service-name filter
+     * @returns {Promise<{total, returned, results}>}
+     */
+    collectServices(vendor) {
+        const services = this.context?.processedData?.services;
+        if (!services) return { total: 0, returned: 0, results: [] };
+        let entries = [];
+        if (services instanceof Map) {
+            entries = Array.from(services, ([key, value]) => ({ key: key, value: value }));
+        } else if (Array.isArray(services)) {
+            entries = services.map((value, index) => ({ key: String(index), value: value }));
+        }
+        const normalized = entries.map(({ key, value }) => {
+            const sourceSubdomains = Array.isArray(value?.sourceSubdomains) ? value.sourceSubdomains : [];
+            return {
+                name: value?.name || key,
+                vendor: this.aiAnalyzer.getVendorFromService(value),
+                category: value?.category || null,
+                subdomains: sourceSubdomains.slice(0, 5),
+                subdomainCount: sourceSubdomains.length
+            };
+        });
+        const filtered = vendor
+            ? normalized.filter(s =>
+                String(s.vendor).toLowerCase().includes(String(vendor).toLowerCase()) ||
+                String(s.name).toLowerCase().includes(String(vendor).toLowerCase()))
+            : normalized;
+        // Row budget: cap + total so the model can narrow (issue #18 watchdog §4)
+        return { total: filtered.length, returned: Math.min(filtered.length, 25), results: filtered.slice(0, 25) };
+    }
+
+    /**
+     * Compare two stored analyses (defaults: the two most recent). Reports
+     * subdomains added/removed and per-subdomain open-port changes.
+     * @param {number|undefined} scanIdA - Older scan (optional)
+     * @param {number|undefined} scanIdB - Newer scan (optional)
+     * @returns {Promise<Object>} Compact diff, row-budgeted
+     */
+    async compareScans(scanIdA, scanIdB) {
+        if (!window.storageManager) return { error: 'Local storage unavailable in this browser.' };
+        let ids = [scanIdA, scanIdB];
+        if (ids.some(id => id === undefined || id === null)) {
+            const list = await window.storageManager.listAnalyses(2);
+            if (list.length < 2) {
+                return { error: 'Need at least two stored analyses to compare. Run more analyses first.' };
+            }
+            ids = [list[1].id, list[0].id]; // older, newer
+        }
+        ids = ids.map(Number);
+        const scanA = await window.storageManager.loadAnalysis(ids[0]);
+        const scanB = await window.storageManager.loadAnalysis(ids[1]);
+        if (!scanA || !scanB) {
+            return { error: `Stored analysis not found: ${!scanA ? ids[0] : ids[1]}. Use listScans to see stored ids.` };
+        }
+        const subdomainsOf = (record) => {
+            const sd = record.processedData?.subdomains;
+            if (sd instanceof Map) return sd;
+            if (Array.isArray(sd)) return new Map(sd.map(s => [s.subdomain || s.name, s]));
+            return new Map();
+        };
+        const mapA = subdomainsOf(scanA);
+        const mapB = subdomainsOf(scanB);
+        const nameOf = (value) => value?.subdomain || value?.name;
+        const portsOf = (value) => (Array.isArray(value?.shodanInfo?.ports) ? value.shodanInfo.ports : []);
+        const added = [...mapB.values()].filter(v => !mapA.has(nameOf(v))).map(nameOf);
+        const removed = [...mapA.values()].filter(v => !mapB.has(nameOf(v))).map(nameOf);
+        const portChanges = [];
+        for (const [name, valueB] of mapB) {
+            const valueA = mapA.get(name);
+            if (!valueA) continue;
+            const portsA = new Set(portsOf(valueA));
+            const portsNew = portsOf(valueB).filter(p => !portsA.has(p));
+            const portsGone = portsOf(valueA).filter(p => !portsOf(valueB).includes(p));
+            if (portsNew.length > 0 || portsGone.length > 0) {
+                portChanges.push({ subdomain: name, opened: portsNew.slice(0, 5), closed: portsGone.slice(0, 5) });
+            }
+        }
+        const cap = (arr) => ({ total: arr.length, returned: Math.min(arr.length, 25), results: arr.slice(0, 25) });
+        return {
+            scanA: { id: scanA.id, domain: scanA.domain, analyzedAt: scanA.analyzedAt },
+            scanB: { id: scanB.id, domain: scanB.domain, analyzedAt: scanB.analyzedAt },
+            addedSubdomains: cap(added),
+            removedSubdomains: cap(removed),
+            portChanges: cap(portChanges)
+        };
+    }
+
     collectSubdomains(filter) {
         const subdomains = this.context?.processedData?.subdomains;
         if (!subdomains) return { total: 0, returned: 0, results: [] };
@@ -228,19 +336,30 @@ class AIChat {
         } else if (Array.isArray(subdomains)) {
             entries = subdomains.map((value, index) => ({ key: String(index), value: value }));
         }
-        const normalized = entries.map(({ key, value }) => ({
-            name: value?.subdomain || value?.hostname || value?.name || key,
-            // data-processor shape: ipAddresses array, primaryService entry object
-            ipCount: Array.isArray(value?.ipAddresses) ? value.ipAddresses.length : (Array.isArray(value?.ips) ? value.ips.length : (value?.ip ? 1 : 0)),
-            primaryService: value?.primaryService?.name || null,
-            vendor: value?.vendor?.vendor || null,
-            takeoverRisk: value?.takeover?.risk || (value?.takeover ? 'unknown' : null),
-            // Shodan InternetDB open ports (capped) - lets the agent answer
-            // port questions like "which subdomains lack port 80". Internal-IP
-            // entries carry notApplicable with a reason instead of ports.
-            ports: Array.isArray(value?.shodanInfo?.ports) ? value.shodanInfo.ports.slice(0, 10) : [],
-            scanNote: value?.shodanInfo?.notApplicable ? String(value.shodanInfo.reason || 'not scanned') : null
-        }));
+        const normalized = entries.map(({ key, value }) => {
+            const shodan = value?.shodanInfo || null;
+            const vulns = Array.isArray(shodan?.vulns) ? shodan.vulns : [];
+            const asn = value?.asnInfo || null;
+            return {
+                name: value?.subdomain || value?.hostname || value?.name || key,
+                // data-processor shape: ipAddresses array, primaryService entry object
+                ipCount: Array.isArray(value?.ipAddresses) ? value.ipAddresses.length : (Array.isArray(value?.ips) ? value.ips.length : (value?.ip ? 1 : 0)),
+                ips: Array.isArray(value?.ipAddresses) ? value.ipAddresses.slice(0, 3) : [],
+                primaryService: value?.primaryService?.name || null,
+                vendor: value?.vendor?.vendor || null,
+                takeoverRisk: value?.takeover?.risk || (value?.takeover ? 'unknown' : null),
+                cnameTarget: value?.cnameTarget || null,
+                hostedAt: asn ? [asn.isp || asn.asn, asn.countryName || asn.country].filter(Boolean).join(', ') || null : null,
+                // Shodan InternetDB open ports (capped) - lets the agent answer
+                // port questions like "which subdomains lack port 80". Internal-IP
+                // entries carry notApplicable with a reason instead of ports.
+                ports: Array.isArray(shodan?.ports) ? shodan.ports.slice(0, 10) : [],
+                vulnsCount: vulns.length,
+                vulns: vulns.slice(0, 3),
+                scanNote: shodan?.notApplicable ? String(shodan.reason || 'not scanned') : null,
+                status: value?.status || null
+            };
+        });
         const filtered = filter
             ? normalized.filter(item => String(item.name).toLowerCase().includes(String(filter).toLowerCase()))
             : normalized;
