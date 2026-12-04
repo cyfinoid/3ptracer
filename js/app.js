@@ -872,17 +872,69 @@ async function importAnalysisData(importData) {
             return;
         }
         
+        // Rehydrate the DataProcessor from the imported Maps BEFORE display so
+        // data-processor derived sections (CNAME mappings, Other Services
+        // grouping, raw DNS zone) work on imported data. Without this the
+        // sections silently render empty even though the data was imported.
+        if (analysisController.dataProcessor) {
+            analysisController.dataProcessor.clearProcessedData();
+            if (processedData.services instanceof Map) {
+                analysisController.dataProcessor.processedData.services = processedData.services;
+            }
+            if (processedData.subdomains instanceof Map) {
+                analysisController.dataProcessor.processedData.subdomains = processedData.subdomains;
+            }
+            analysisController.dataProcessor.processedData.redirectsToMain = processedData.redirectsToMain || [];
+            analysisController.dataProcessor.processedData.historicalRecords = processedData.historicalRecords || [];
+            analysisController.dataProcessor.processedData.dnsRecords = processedData.dnsRecords || [];
+        }
+
+        // Stamp the domain: the AI summary, sidebar status line, and AI
+        // session records read stats.domain / processedData.domain.
+        processedData.domain = importData.meta.domain;
+        if (processedData.stats) processedData.stats.domain = importData.meta.domain;
+
         // Add dataProcessor reference to processedData (required by UI renderer)
         // This allows the UI to access methods like getRawDNSRecords() even for imported data
         if (analysisController.dataProcessor) {
             processedData.dataProcessor = analysisController.dataProcessor;
         }
-        
+
         // Ensure window.uiRenderer is set for button onclick handlers
         if (!window.uiRenderer) {
             window.uiRenderer = analysisController.uiRenderer;
         }
-        
+
+        // Hand the imported data to the AI modules BEFORE rendering (the
+        // sidebar summary refreshes from this context at render time). Without
+        // this, imported analyses were invisible to the AI chat and summary.
+        if (window.aiAnalyzer) {
+            window.aiAnalyzer.setContext(processedData, securityResults, interestingFindings);
+        }
+
+        // Persist the imported analysis so it joins the stored-analyses
+        // dropdown and gets an AI session id. Note: saveAnalysis dispatches
+        // 3ptracer:analysis-persisted, which refreshes the dropdown.
+        let analysisId = null;
+        if (window.storageManager) {
+            try {
+                analysisId = await window.storageManager.saveAnalysis({
+                    domain: importData.meta.domain,
+                    analysisMode: processedData.analysisMode || 'imported',
+                    processedData: processedData,
+                    securityResults: securityResults,
+                    interestingFindings: interestingFindings
+                });
+            } catch (error) {
+                if (window.logger) window.logger.debug('Imported analysis persistence failed:', error);
+            }
+        }
+
+        if (window.aiChat) {
+            window.aiChat.setContext(processedData, securityResults, null, analysisId);
+            await window.aiChat.loadSession();
+        }
+
         // Display the imported results
         analysisController.uiRenderer.displayResults(
             processedData,
@@ -890,7 +942,7 @@ async function importAnalysisData(importData) {
             interestingFindings,
             [] // No API notifications for imported data
         );
-        
+
         // Update export manager with imported data
         if (window.exportManager) {
             // Export manager will serialize the data internally
