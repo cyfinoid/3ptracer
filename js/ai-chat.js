@@ -50,8 +50,8 @@ class AIChat {
         // Complex-args tools (compareScans) and listScans stay excluded.
         this.webllmToolNames = [
             'getStats', 'getScanSummary', 'getServices', 'getSubdomains',
-            'getSecurityIssues', 'getEmailSecurity', 'lookupDNS',
-            'storeFinding', 'listFindings'
+            'getSecurityIssues', 'getCertificatePosture', 'getEmailSecurity',
+            'lookupDNS', 'storeFinding', 'listFindings'
         ];
     }
 
@@ -129,14 +129,19 @@ class AIChat {
                 exec: async () => this.aiAnalyzer.buildDeterministicSummary() || { message: 'No analysis context.' }
             },
             getSubdomains: {
-                description: 'Search discovered subdomains (max 25 returned). Optional filter matches the subdomain name; the total shows how many exist. Each result includes open ports from Shodan when available, so port questions (e.g. "which subdomains lack port 80") are answerable.',
+                description: 'Search discovered subdomains (max 12 returned; use the filter to narrow). Optional filter matches the subdomain name; the total shows how many exist. Each result includes open ports from Shodan when available, so port questions (e.g. "which subdomains lack port 80") are answerable.',
                 argsSchema: { filter: 'string (optional, max 100 chars)' },
                 exec: async (args) => this.collectSubdomains(this.cleanFilterArg(args?.filter))
             },
             getSecurityIssues: {
-                description: 'Get security issues grouped by risk (high/medium/low).',
+                description: 'Get security issues grouped by risk (high/medium/low). Each risk level is capped at 15 results with a total count.',
                 argsSchema: {},
                 exec: async () => this.collectSecurityIssues()
+            },
+            getCertificatePosture: {
+                description: 'Get certificate and DNS trust posture: certificate expiration (when CT data is available), DNSSEC status, DANE/TLSA verification, SSHFP, dangling NS, and wildcard-certificate findings. Read-only.',
+                argsSchema: {},
+                exec: async () => this.collectCertificatePosture()
             },
             getDnsRecords: {
                 description: 'Get DNS records for the analyzed domain (max 25 returned, with total). Optional host filter.',
@@ -340,24 +345,25 @@ class AIChat {
             const shodan = value?.shodanInfo || null;
             const vulns = Array.isArray(shodan?.vulns) ? shodan.vulns : [];
             const asn = value?.asnInfo || null;
+            // Field set kept deliberately compact: the whole result must fit
+            // the model-feed cap (runAgentLoop's 4000-char TOOL_RESULT slice).
+            // 25 rows of verbose fields truncate mid-JSON and the model loses
+            // the answer entirely (observed on real 124-subdomain scans).
             return {
                 name: value?.subdomain || value?.hostname || value?.name || key,
                 // data-processor shape: ipAddresses array, primaryService entry object
                 ipCount: Array.isArray(value?.ipAddresses) ? value.ipAddresses.length : (Array.isArray(value?.ips) ? value.ips.length : (value?.ip ? 1 : 0)),
-                ips: Array.isArray(value?.ipAddresses) ? value.ipAddresses.slice(0, 3) : [],
                 primaryService: value?.primaryService?.name || null,
                 vendor: value?.vendor?.vendor || null,
                 takeoverRisk: value?.takeover?.risk || (value?.takeover ? 'unknown' : null),
-                cnameTarget: value?.cnameTarget || null,
                 hostedAt: asn ? [asn.isp || asn.asn, asn.countryName || asn.country].filter(Boolean).join(', ') || null : null,
                 // Shodan InternetDB open ports (capped) - lets the agent answer
                 // port questions like "which subdomains lack port 80". Internal-IP
                 // entries carry notApplicable with a reason instead of ports.
                 ports: Array.isArray(shodan?.ports) ? shodan.ports.slice(0, 10) : [],
                 vulnsCount: vulns.length,
-                vulns: vulns.slice(0, 3),
-                scanNote: shodan?.notApplicable ? String(shodan.reason || 'not scanned') : null,
-                status: value?.status || null
+                topVuln: vulns[0] || null,
+                scanNote: shodan?.notApplicable ? String(shodan.reason || 'not scanned') : null
             };
         });
         const filtered = filter
@@ -365,7 +371,15 @@ class AIChat {
             : normalized;
         // Row budget: cap what the model receives and always include the total
         // so it can narrow instead of enumerating (issue #18 watchdog §4).
-        return { total: filtered.length, returned: Math.min(filtered.length, 25), results: filtered.slice(0, 25) };
+        // 15 rows x ~250 chars keeps the JSON inside the 4000-char feed cap.
+        const result = { total: filtered.length, returned: Math.min(filtered.length, 12), results: filtered.slice(0, 12) };
+        // Quick+Email scans never discover subdomains - without a hint the
+        // model would answer "no subdomains" to questions that need a full scan
+        const mode = this.context?.processedData?.stats?.analysisMode || this.context?.processedData?.analysisMode;
+        if (result.total === 0 && mode === 'quickEmail') {
+            result.hint = 'This was a Quick+Email scan, which does not discover subdomains. Run the full "Analyze Domain" scan for subdomain data.';
+        }
+        return result;
     }
 
     collectSecurityIssues() {
@@ -378,12 +392,73 @@ class AIChat {
                     grouped[issue.risk].push({
                         category: category,
                         type: issue.type,
-                        description: String(issue.description || '').slice(0, 200)
+                        description: String(issue.description || '').slice(0, 100)
                     });
                 }
             }
         }
-        return grouped;
+        // Row budget: real scans can produce 80+ findings (observed: 79 cloud
+        // issues on a 124-subdomain scan) - unbounded lists blow the model-feed
+        // cap and the model loses everything. Cap per risk level, keep totals.
+        const cap = (arr) => ({
+            total: arr.length,
+            returned: Math.min(arr.length, 8),
+            results: arr.slice(0, 8)
+        });
+        return {
+            high: { ...cap(grouped.high), severity: 'high' },
+            medium: { ...cap(grouped.medium), severity: 'medium' },
+            low: { ...cap(grouped.low), severity: 'low' }
+        };
+    }
+
+    /**
+     * Compact certificate / TLS / DNS posture digest from securityResults
+     * keys no other tool exposes: certificate expiration (CT-based), TLSA
+     * pin verification, SSHFP, dangling NS, wildcard-certificate findings.
+     * Every field is null-safe - a feature that produced nothing reports
+     * "not available" instead of a fabricated value.
+     */
+    collectCertificatePosture() {
+        const securityResults = this.context?.securityResults || {};
+        const avail = (v) => (v === null || v === undefined ? 'not available in this scan' : v);
+        const exp = securityResults.certificateExpiration;
+        const certExpiry = Array.isArray(exp)
+            ? exp.slice(0, 5).map(c => ({
+                host: c?.host || c?.domain || c?.name || null,
+                expiresAt: c?.expiresAt || c?.notAfter || c?.expiry || null,
+                daysRemaining: c?.daysRemaining ?? c?.days ?? null,
+                status: c?.status || c?.severity || null
+            }))
+            : avail(exp);
+        const tlsa = securityResults.tlsaVerification;
+        const wildcard = securityResults.wildcardCertificates;
+        const wildcardFindings = Array.isArray(wildcard) ? wildcard.slice(0, 3).map(w => ({ type: w?.type, risk: w?.risk })) : avail(wildcard);
+        const dangling = securityResults.danglingNS;
+        const danglingSummary = (dangling && Array.isArray(dangling.nameservers))
+            ? {
+                total: dangling.nameservers.length,
+                problems: dangling.nameservers
+                    .filter(ns => ns && typeof ns === 'object' && ns.status && ns.status !== 'resolves')
+                    .slice(0, 5)
+                    .map(ns => ({ nameserver: ns.nameserver, status: ns.status }))
+            }
+            : avail(dangling);
+        const sshfp = securityResults.sshfp
+            ? { present: !!securityResults.sshfp.present, weak: !!securityResults.sshfp.weak, records: (securityResults.sshfp.records || []).length }
+            : 'not available in this scan';
+        return {
+            domain: securityResults.dnssec?.domain || this.getContextDomain() || null,
+            dnssec: securityResults.dnssec?.status || null,
+            certificateExpiration: certExpiry,
+            daneTLSA: tlsa === null || tlsa === undefined
+                ? 'not available in this scan'
+                : { enabled: !!tlsa.enabled, smtpDANE: !!tlsa.smtpDANE, httpsDANE: !!tlsa.httpsDANE, mxHostsChecked: (tlsa.mxHostsChecked || []).length },
+            sshfp: sshfp,
+            danglingNS: danglingSummary,
+            wildcardCertificates: wildcardFindings,
+            mtaSts: securityResults.mtaSts ? { enabled: !!securityResults.mtaSts.enabled } : 'not available in this scan'
+        };
     }
 
     collectDnsRecords(host) {

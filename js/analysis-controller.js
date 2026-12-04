@@ -1141,7 +1141,14 @@ class AnalysisController {
     // hand it to the on-device AI modules, keyed on the stored analysis id so
     // the sidebar chat and summary survive page reloads.
     async finalizeAI(processedData, securityResults, domain) {
-        const interestingFindings = this.getInterestingFindings(processedData);
+        let interestingFindings = [];
+        try {
+            interestingFindings = this.getInterestingFindings(processedData);
+        } catch (error) {
+            // never let findings analysis break result handoff - the UI section
+            // and exports tolerate an empty list, and the scan itself succeeded
+            if (window.logger) window.logger.debug('Interesting findings analysis failed:', error);
+        }
         // Stamp the domain onto the processed data: the AI summary, chat
         // session records, and sidebar status all read stats.domain /
         // processedData.domain, which the pipeline itself does not populate.
