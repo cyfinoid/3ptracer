@@ -11,12 +11,12 @@
     <!-- Plausible analytics - SRI pinned (static script, ACAO:* verified 2026-12-03). If Plausible rotates the file, remove/refresh the hash. -->
     <script defer data-domain="cyfinoid.github.io" src="https://plausible.io/js/script.outbound-links.js" integrity="sha384-uXTQ+47CtIGWWu25nerJf47HLiVSOMPfWh9K79HFc16EuhYhvMHIiDwin5FZlcJX" crossorigin="anonymous"></script>
     <script>window.plausible = window.plausible || function() { (window.plausible.q = window.plausible.q || []).push(arguments) }</script>
-    
+
 </head>
 <body>
     <!-- L9: Skip to main content link for accessibility -->
     <a href="#main-content" class="skip-link">Skip to main content</a>
-    
+
     <div class="container">
         <div class="theme-toggle-container">
             <button class="theme-toggle" onclick="toggleTheme()" aria-label="Toggle theme" id="themeToggle">
@@ -48,7 +48,7 @@
                     </small>
                     <div id="batchProgress" style="display: none; margin-top: 10px;"></div>
                 </div>
-                
+
                 <div class="scan-buttons-container">
                     <div class="scan-button-group">
                         <button class="analyze-btn analyze-btn-primary" onclick="analyzeStandard()" id="analyzeStandardBtn">
@@ -65,7 +65,7 @@
                         <small class="scan-desc-secondary">Fast checks: DNS, email security (MX, SPF, DKIM, DMARC)</small>
                     </div>
                 </div>
-                
+
                 <div class="import-section" style="margin-top: 20px; text-align: center;">
                     <input type="file" id="importFileInput" accept=".json" style="display: none;" onchange="handleFileImport(event)">
                     <button class="analyze-btn" onclick="document.getElementById('importFileInput').click()" style="background: var(--bg-tertiary); border: 1px solid var(--border-color); color: var(--text-primary);">
@@ -93,10 +93,10 @@
 
             <div class="results" id="results">
                 <div class="stats" id="stats"></div>
-                
+
                 <!-- Dynamic Content Container - for collapsible sections -->
                 <div id="dynamicResultsContainer"></div>
-                
+
                 <!-- Export Controls -->
                 <div class="export-section" id="exportSection" style="display: none;">
                     <div class="export-header">
@@ -114,12 +114,12 @@
                         </button>
                     </div>
                 </div>
-                
+
                 <div class="service-category" id="apiStatusSection" style="display: none;">
                     <div class="category-header">⚠️ API Issues</div>
                     <div class="service-list" id="apiNotifications"></div>
                 </div>
-                
+
                 <div class="service-category">
                     <div class="category-header">🏢 Microsoft Services</div>
                     <div class="service-list" id="microsoftServices"></div>
@@ -211,7 +211,7 @@
                 </div>
             </div>
         </main>
-        
+
         <footer class="footer" role="contentinfo">
             <div class="footer-content">
                 <div class="footer-section">
@@ -243,8 +243,8 @@
                                 <div class="footer-bottom">
                         <p>&copy; 2025 Cyfinoid Research. 3rd Party Tracer - Free Cloud Security Research Tool</p>
                         <p class="footer-bottom-links">
-                            <a href="about.html" class="footer-bottom-link">About</a> | 
-                            <a href="https://github.com/cyfinoid/3ptracer" target="_blank" class="footer-bottom-link">GitHub</a> | 
+                            <a href="about.html" class="footer-bottom-link">About</a> |
+                            <a href="https://github.com/cyfinoid/3ptracer" target="_blank" class="footer-bottom-link">GitHub</a> |
                             <a href="https://cyfinoid.com/" target="_blank" class="footer-bottom-link">Cyfinoid Research</a>
                         </p>
                     </div>
@@ -314,11 +314,11 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/3.0.3/jspdf.umd.min.js" integrity="sha512-+EeCylkt9WHJk5tGJxYdecHOcXFRME7qnbsfeMsdQL6NUPYm2+uGFmyleEqsmVoap/f3dN/sc3BX9t9kHXkHHg==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/5.0.2/jspdf.plugin.autotable.min.js" integrity="sha512-JizZOUNesiGhMcp9fsA/9W31FOat6QysBM8hSj6ir8iIANIUJ2mhko7Lo1+j0ErftmJ8SebMZLm9iielKjeIEQ==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js" integrity="sha512-r22gChDnGvBylk90+2e/ycr3RVrDi8DIOkIGNhJlKfuyQM4tIRAI062MaV8sfjQKYVGjOBaZBOA87z+IhZE9DA==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/shim.min.js" integrity="sha512-nPnkC29R0sikt0ieZaAkk28Ib7Y1Dz7IqePgELH30NnSi1DzG4x+envJAOHz8ZSAveLXAHTR3ai2E9DZUsT8pQ==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
-    
+
     <!-- L1: vis.js for Network Graph Visualization -->
     <!-- Note: vis-network doesn't require external CSS for basic functionality -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/vis-network/9.1.9/dist/vis-network.min.js" integrity="sha512-4/EGWWWj7LIr/e+CvsslZkRk0fHDpf04dydJHoHOH32Mpw8jYU28GNI6mruO7fh/1kq15kSvwhKJftMSlgm0FA==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
-    
+
     <!-- L2: Leaflet.js for Geographic Map -->
     <!-- SRI hashes from cdnjs.cloudflare.com/libraries/leaflet/1.9.4 -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" integrity="sha512-h9FcoyWjHcOcmEVkxOfTLnmZFWIH0iZhZT1H2TbOq55xssQGEJHEaIm+PgoUaZbRvQTNTluNOEfb1ZRy6D3BOw==" crossorigin="anonymous" referrerpolicy="no-referrer" />
@@ -339,4 +339,5 @@
     <script src="js/app.js?v=1.2.5"></script>
     <script src="js/theme-toggle.js?v=1.2.5"></script>
 </body>
-</html> 
+</html>
+<!-- SW-NAV-MARKER-12345 -->

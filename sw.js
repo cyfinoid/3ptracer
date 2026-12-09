@@ -8,7 +8,7 @@
 // For local development, use: python3 -m http.server 8000
 // Then open: http://localhost:8000
 
-const CACHE_NAME = '3pt-cache-v1.2.5';
+const CACHE_NAME = '3pt-cache-v1.2.6';
 // NOTE: js/vendor/web-llm.esm.js is intentionally NOT precached here - it is
 // lazy-loaded (dynamic import) only when the user opts into the downloadable
 // on-device model (Issue #15). Runtime fetches are still cached by cacheFirst.
@@ -134,9 +134,48 @@ self.addEventListener('fetch', (event) => {
         return;
     }
 
+    // For page navigations, use network-first: always fetch fresh HTML so new
+    // deployments and version bumps reach users immediately (cache-first here
+    // served stale shells "one reload behind" - the reported missing-AI-sidebar
+    // staleness). Offline falls back to the precached shell.
+    if (event.request.mode === 'navigate') {
+        event.respondWith(networkFirstNavigate(event.request));
+        return;
+    }
+
     // For static assets, use cache-first
     event.respondWith(cacheFirst(event.request));
 });
+
+// Network-first for page navigations: fresh HTML online, precached shell
+// offline. The cached copy is normalized to '/index.html' so offline
+// navigation with any query string still finds it.
+async function networkFirstNavigate(request) {
+    try {
+        console.log('[SW] navigate: fetching fresh HTML from network');
+        // Cache-bust the network fetch: cache:'reload' alone proved insufficient
+        // (heuristic HTTP-cache entries still served stale 200s on real scans),
+        // so give the navigation fetch a unique URL - the page never sees it.
+        const bustUrl = new URL(request.url);
+        bustUrl.searchParams.set('swNav', String(Date.now()));
+        const networkResponse = await fetch(bustUrl.toString(), { cache: 'no-store' });
+        console.log('[SW] navigate: network responded', networkResponse.status);
+        if (networkResponse.ok) {
+            const cache = await caches.open(CACHE_NAME);
+            cache.put('/index.html', networkResponse.clone());
+        }
+        return networkResponse;
+    } catch (error) {
+        console.warn('[SW] navigate network fetch threw:', error && error.message);
+        const shell = await caches.match('/index.html', { ignoreSearch: true });
+        if (shell) {
+            console.log('[SW] navigate: serving precached shell offline');
+            return shell;
+        }
+        console.error('[SW] Offline navigation failed:', error);
+        return new Response('Offline', { status: 503, statusText: 'Service Unavailable' });
+    }
+}
 
 // Cache-first strategy
 async function cacheFirst(request) {
