@@ -816,12 +816,16 @@ class ExportManager {
         // Research areas as bullet points
         const researchAreas = [
             {
-                title: 'Software Supply Chain Security',
-                url: 'https://cyfinoid.com/research/software-supply-chain-security/'
+                title: 'AI Usage, Infrastructure and Security',
+                url: 'https://cyfinoid.com/research/ai/'
             },
             {
-                title: 'Cloud Environments',
+                title: 'Cloud Security',
                 url: 'https://cyfinoid.com/research/cloud-security/'
+            },
+            {
+                title: 'Software Supply Chain Security',
+                url: 'https://cyfinoid.com/research/software-supply-chain-security/'
             }
         ];
         
@@ -851,19 +855,11 @@ class ExportManager {
         doc.text('Training Programs', margin, currentY);
         currentY += 7;
         
-        // Training courses as bullet points
+        // Trainings hub link as bullet point
         const courses = [
             {
-                title: 'Hacking Multi-Cloud Infrastructure',
-                url: 'https://cyfinoid.com/trainings/hacking-multi-cloud-infrastructure/'
-            },
-            {
-                title: 'Attack & Defend Software Supply Chain',
-                url: 'https://cyfinoid.com/trainings/attack-defend-software-supply-chain/'
-            },
-            {
-                title: 'Attacking CI/CD Pipelines',
-                url: 'https://cyfinoid.com/trainings/attacking-ci-cd-environments/'
+                title: 'Cyfinoid Trainings',
+                url: 'https://cyfinoid.com/trainings/'
             }
         ];
         
@@ -920,10 +916,10 @@ class ExportManager {
         checkPageBreak(12);
         doc.setFontSize(9);
         doc.setTextColor(102, 126, 234);
-        const openSourceLinkText = 'Open Source by Cyfinoid: https://cyfinoid.com/opensource-by-cyfinoid/';
+        const openSourceLinkText = 'Open Source by Cyfinoid: https://cyfinoid.com/opensource/';
         const openSourceLinkWidth = doc.getTextWidth(openSourceLinkText);
         doc.text(openSourceLinkText, margin, currentY);
-        doc.link(margin, currentY - 7, openSourceLinkWidth, 7, { url: 'https://cyfinoid.com/opensource-by-cyfinoid/' });
+        doc.link(margin, currentY - 7, openSourceLinkWidth, 7, { url: 'https://cyfinoid.com/opensource/' });
         currentY += 6;
         
         const githubLinkText = 'GitHub Projects: http://cyfinoid.github.io/';

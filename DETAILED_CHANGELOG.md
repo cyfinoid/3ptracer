@@ -9,6 +9,34 @@ below; drop sections that genuinely don't apply.
 
 ---
 
+## 2026-12-10 — Cyfinoid.com link refresh in PDF export and site footers
+
+**Summary:** Updated every outdated cyfinoid.com link in the shipped root project files: the PDF export's "About Cyfinoid" page (research areas, trainings, open source), plus the same stale open-source URL in the `index.html`/`about.html` footers and `README.md`.
+
+**Why:** Cyfinoid restructured its site: research is now organized into three areas (AI was missing from the PDF entirely), individual training deep links were replaced by the `/trainings/` hub page, and "Open Source by Cyfinoid" moved from `/opensource-by-cyfinoid/` (and README's `/open-source/`) to `/opensource/`. All new target URLs were fetched and verified live before editing; the individual training course pages still exist, but the maintainer chose to link the hub page only ("one link" option — three bullets pointing at the same URL would read as a bug in a printed report).
+
+**What changed:**
+- `js/export-manager.js` (PDF "About Cyfinoid" page):
+  - Research Focus Areas: 2 → 3 bullets, reordered to match the site nav — AI Usage, Infrastructure and Security (`/research/ai/`, **new**), Cloud Security (`/research/cloud-security/`, title was "Cloud Environments"), Software Supply Chain Security (unchanged URL).
+  - Training Programs: the three per-course bullets (`/trainings/hacking-multi-cloud-infrastructure/`, `/trainings/attack-defend-software-supply-chain/`, `/trainings/attacking-ci-cd-environments/`) replaced by a single "Cyfinoid Trainings" bullet → `https://cyfinoid.com/trainings/`. The single-entry array reuses the existing `courses.forEach` renderer, so no layout code changed.
+  - Open Source section: link text and `doc.link` target now `https://cyfinoid.com/opensource/` (was `/opensource-by-cyfinoid/`).
+  - Deliberately untouched: `GitHub Projects: http://cyfinoid.github.io/`, `Website: https://cyfinoid.com`, email — not part of the requested update.
+- `index.html` + `about.html` footer "Open Source By Cyfinoid" → `/opensource/`; `README.md` badges row → `/opensource/` (was `/open-source/`).
+
+**How / commands run:**
+```sh
+# URL verification (all 200 OK, real page content fetched):
+#   https://cyfinoid.com/research/ai/  https://cyfinoid.com/opensource/
+#   https://cyfinoid.com/trainings/hacking-multi-cloud-infrastructure/  (course pages still live; hub preferred per maintainer)
+grep -rEn 'opensource-by-cyfinoid|/open-source/|trainings/(hacking|attack|attacking)' --include='*.js' --include='*.html' --include='*.md' --exclude-dir=logs .   # 0 matches in shipped root files; remaining hits are this changelog's own descriptions, mdfiles/about-cyfinoid.md (sample export, out of scope), and old-code/ archives
+ast-grep run --pattern 'courses.forEach($$$ARGS)' -l javascript js/export-manager.js   # parse check (no node in this container; pattern matched, no parse errors)
+aidc-scan   # semgrep + gitleaks clean; other scanners not in scope (no shell/py/go/ruby/deps changed)
+```
+
+**Verification:** Only data-level edits (URL strings and one array literal) — the `doc.link` rendering loops are unchanged, so layout/Y-position math is untouched. Grep (valid multi-`--include` syntax, fresh-eyes-verified) confirms no stale URLs remain in any shipped root project file; known out-of-scope stragglers: `mdfiles/about-cyfinoid.md` (sample export artifact) and `old-code/` (archived snapshots) — left untouched per the root-files-only rule. `logs/` untouched per repo AGENTS.md (repo rule overrides the shared session-log convention). Cache-busting `?v=` versions intentionally left at the pending release's values — per release process they get bumped when this ships.
+
+**Notes / follow-ups:** None. Untracked `awesome-browser.png` / `pagedout.png` / `qrcode.png` at repo root are pre-existing and were left alone.
+
 ## 2026-12-03 — AI interface rework: sidebar + IndexedDB persistence (issues #15/#18 follow-up)
 
 **Summary:** Two changes requested after the maintainer reviewed the AI interface. (1) Audit confirmed that almost nothing was persisted: analysis results, chat transcripts, and AI summaries lived only in memory/DOM (the only IndexedDB data was the chat agent's `storeFinding` records in a dedicated `3ptracer_ai` DB, write-mostly — never rendered in the UI). (2) The AI Assistant moved from a collapsible report section into a dedicated right sidebar (docked on desktop, drawer on mobile), and everything now persists.

@@ -56,7 +56,7 @@ Specializing in software supply chain attacks, CI/CD pipeline security, and offe
 
 Explore our professional training programs, latest research insights, and free open source tools developed from our cutting-edge cybersecurity research.
 
-**[Upcoming Trainings](https://cyfinoid.com/trainings/#upcoming-trainings)** | **[Read Our Blog](https://cyfinoid.com/blog/)** | **[Open Source by Cyfinoid](https://cyfinoid.com/open-source/)**
+**[Upcoming Trainings](https://cyfinoid.com/trainings/#upcoming-trainings)** | **[Read Our Blog](https://cyfinoid.com/blog/)** | **[Open Source by Cyfinoid](https://cyfinoid.com/opensource/)**
 
 Hands-on training in software supply chain security, CI/CD pipeline attacks, and offensive security techniques
 
