@@ -6,6 +6,8 @@ A client-side web application for discovering and analyzing third-party services
 
 The tool features automated detection of third-party services across cloud providers (AWS, Azure, GCP), email security services, CDNs, and more. It includes security analysis for subdomain takeover detection, internal IP exposure identification, and DMARC policy assessment. All analysis happens directly in your browser - no data ever leaves your machine.
 
+**No server. No install. Not even a web server.** Download (or clone) these files and simply open `index.html` in your browser - `file://` is a fully supported mode. Saved scans, the AI chat, and on-device AI models all work from a plain local copy (in Chrome/Edge everything persists; other browsers may keep some data session-only). Hosting on GitHub Pages or any static server is optional - it only adds PWA/offline convenience.
+
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-3rd%20Party%20Tracer-blue?style=for-the-badge&logo=github)](https://cyfinoid.github.io/3ptracer/)
 
 ## 🤖 AI-Assisted Development

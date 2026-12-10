@@ -8,7 +8,7 @@
 // For local development, use: python3 -m http.server 8000
 // Then open: http://localhost:8000
 
-const CACHE_NAME = '3pt-cache-v1.3.5';
+const CACHE_NAME = '3pt-cache-v1.3.6';
 // NOTE: js/vendor/web-llm.esm.js is intentionally NOT precached here - it is
 // lazy-loaded (dynamic import) only when the user opts into the downloadable
 // on-device model (Issue #15). Runtime fetches are still cached by cacheFirst.

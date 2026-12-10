@@ -480,16 +480,23 @@ class ChatApp {
     /** Browser storage usage line (weights live in the Cache API). */
     async updateStorageNote() {
         const note = document.getElementById('chatStorageNote');
-        if (!note || typeof navigator === 'undefined' || !navigator.storage || !navigator.storage.estimate) {
-            return;
+        if (!note) return;
+        const parts = [];
+        // file:// is a first-class mode (no server needed) - be honest about
+        // its per-browser storage caveats instead of staying silent.
+        if (typeof location !== 'undefined' && location.protocol === 'file:') {
+            parts.push('Running from a local file - fully serverless. Depending on your browser, saved scans and downloaded model weights may be session-only under file://.');
         }
-        try {
-            const estimate = await navigator.storage.estimate();
-            const mb = (n) => (n / (1024 * 1024)).toFixed(0);
-            note.textContent = `Browser storage: ${mb(estimate.usage || 0)} MB used of ${mb(estimate.quota || 0)} MB available (includes cached model weights).`;
-        } catch (error) {
-            if (window.logger) window.logger.debug('Storage estimate failed:', error);
+        if (typeof navigator !== 'undefined' && navigator.storage && navigator.storage.estimate) {
+            try {
+                const estimate = await navigator.storage.estimate();
+                const mb = (n) => (n / (1024 * 1024)).toFixed(0);
+                parts.push(`Browser storage: ${mb(estimate.usage || 0)} MB used of ${mb(estimate.quota || 0)} MB available (includes cached model weights).`);
+            } catch (error) {
+                if (window.logger) window.logger.debug('Storage estimate failed:', error);
+            }
         }
+        if (parts.length > 0) note.textContent = parts.join(' ');
     }
 
     // ==========================================

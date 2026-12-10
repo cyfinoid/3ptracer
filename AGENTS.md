@@ -10,6 +10,7 @@ This document contains recurring instructions, patterns, and best practices for 
 - Use DNS over HTTPS (DoH) for DNS queries
 - No backend APIs, no data collection, no external service dependencies
 - Keep the tool privacy-focused and standalone
+- **`file://` must stay fully functional** (verified 2026-12-10 in Chrome: scans, storage, exports, AI chat with cached models all work from a plain local copy): pages must not require a service worker, must not use protocol-relative (`//cdn/…`) local assets, and must degrade gracefully where a browser denies Cache API/IndexedDB under `file://` (in-memory / uncached fallbacks)
 
 ### 2. Excluded Directories
 - Always work in the root project files only

@@ -796,6 +796,13 @@ class AIAnalyzer {
 
         onProgress({ status: 'Loading Transformers.js runtime...', progress: null });
         const tjs = await this.loadTJSRuntime();
+        // Environments without the Cache API (some browsers under file://):
+        // transformers.js throws "Browser cache is not available" if its
+        // browser-cache flag stays on - disable it so weights load uncached
+        // (re-downloaded next session) instead of failing outright.
+        if (!this.cacheFactory && tjs.env && 'useBrowserCache' in tjs.env) {
+            tjs.env.useBrowserCache = false;
+        }
 
         onProgress({ status: `Initializing ${repoId} (downloads on first use)...`, progress: null });
         const generator = await tjs.pipeline('text-generation', repoId, {

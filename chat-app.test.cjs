@@ -400,6 +400,35 @@ test('TJS runtime sources are pinned and cache name matches transformers.js', ()
     assert.equal(AIAnalyzer.TJS_CACHE_NAME, 'transformers-cache');
 });
 
+test('loadTransformersJS disables the browser cache flag when the Cache API is unavailable (file://)', async () => {
+    const { AIAnalyzer } = loadAnalyzer();
+    const fakeTJS = {
+        env: { useBrowserCache: true },
+        pipeline: async () => async () => ({})
+    };
+    const analyzer = new AIAnalyzer({ tjsLoader: async () => fakeTJS, cacheFactory: null });
+    await withNavigator({ gpu: {} }, () => analyzer.loadTransformersJS({ repoId: 'some/repo' }));
+    assert.equal(fakeTJS.env.useBrowserCache, false, 'weights load uncached instead of throwing without a Cache API');
+    // with a working cacheFactory the flag is left alone
+    const fakeTJS2 = { env: { useBrowserCache: true }, pipeline: async () => async () => ({}) };
+    const analyzer2 = new AIAnalyzer({ tjsLoader: async () => fakeTJS2, cacheFactory: fakeCache([]) });
+    await withNavigator({ gpu: {} }, () => analyzer2.loadTransformersJS({ repoId: 'some/repo' }));
+    assert.equal(fakeTJS2.env.useBrowserCache, true, 'cache flag untouched when Cache API is available');
+});
+
+test('file:// is a supported mode: no SW dependency, page fully static', () => {
+    // The chat page must not require a service worker to function (SW does
+    // not run under file://) - nothing in it registers or waits for one.
+    const chat = readFileSync(`${__dirname}/chat.html`, 'utf8');
+    assert.ok(!chat.includes('serviceWorker.register'), 'chat.html must not register a service worker');
+    // Local assets must be relative paths so the page works from any
+    // directory opened via file://
+    const srcs = [...chat.matchAll(/(?:src|href)="([^"]+\.(?:js|css))"/g)].map(m => m[1]);
+    for (const src of srcs) {
+        assert.ok(!src.startsWith('//'), `asset ${src} must not be protocol-relative`);
+    }
+});
+
 // ==========================================
 // AIChat engine integration (acquire + fallback + dispatch)
 // ==========================================
@@ -786,16 +815,16 @@ test('chat.html enables the AI gate before common.js and reuses the shared chat 
     }
 });
 
-test('cache-busting versions are consistently bumped to 1.3.5', () => {
+test('cache-busting versions are consistently bumped to 1.3.6', () => {
     for (const file of ['index.html', 'about.html', 'chat.html']) {
         const html = readFileSync(`${__dirname}/${file}`, 'utf8');
-        for (const stale of ['?v=1.2.8', '?v=1.3.0', '?v=1.3.1', '?v=1.3.2', '?v=1.3.3', '?v=1.3.4']) {
+        for (const stale of ['?v=1.2.8', '?v=1.3.0', '?v=1.3.1', '?v=1.3.2', '?v=1.3.3', '?v=1.3.4', '?v=1.3.5']) {
             assert.ok(!html.includes(stale), `${file}: ×`);
         }
-        assert.ok(html.includes('?v=1.3.5'), `${file}: carries ?v=1.3.4`);
+        assert.ok(html.includes('?v=1.3.6'), `${file}: carries ?v=1.3.6`);
     }
     const sw = readFileSync(`${__dirname}/sw.js`, 'utf8');
-    assert.ok(sw.includes("CACHE_NAME = '3pt-cache-v1.3.5'"), 'sw cache bumped');
+    assert.ok(sw.includes("CACHE_NAME = '3pt-cache-v1.3.6'"), 'sw cache bumped');
 });
 
 test('stale-asset defenses: chat page handles waiting SWs and cacheFirst bypasses the HTTP cache', () => {

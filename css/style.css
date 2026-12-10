@@ -3424,13 +3424,14 @@ body.ai-sidebar-open .ai-sidebar-backdrop {
 .chat-domain-row select {
     flex: 1;
     min-width: 200px;
-    padding: 7px 10px;
+    padding: 8px 10px;
     border: 1px solid var(--border-color);
     border-radius: 6px;
     background: var(--input-bg);
     color: var(--text-primary);
     font-family: inherit;
-    font-size: 0.9em;
+    /* 16px+ keeps iOS Safari from auto-zooming into the field on focus */
+    font-size: 16px;
     cursor: pointer;
 }
 
@@ -3557,7 +3558,8 @@ body.ai-sidebar-open .ai-sidebar-backdrop {
     background: var(--input-bg);
     color: var(--text-primary);
     font-family: inherit;
-    font-size: 0.95em;
+    /* 16px+ keeps iOS Safari from auto-zooming into the field on focus */
+    font-size: 16px;
 }
 
 .chat-input-row input[type="text"]:focus {
@@ -3596,5 +3598,21 @@ body.ai-sidebar-open .ai-sidebar-backdrop {
 
     .chat-budget-chip {
         display: none;
+    }
+
+    /* Comfortable touch targets for thumbs (>= 40px tall) */
+    .chat-suggestion {
+        padding: 11px 14px;
+        font-size: 0.8em;
+    }
+
+    .chat-model-actions .ai-btn {
+        flex: 1;
+        min-height: 44px;
+    }
+
+    .chat-input-row .ai-btn {
+        min-height: 44px;
+        min-width: 64px;
     }
 }
