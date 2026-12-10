@@ -830,7 +830,7 @@ class AIChat {
     /**
      * Show or hide the in-chat engine card based on what is actually usable:
      * hidden when the WebLLM model is loaded or Chrome built-in AI is ready;
-     * visible (with a Load-model button) when no engine exists. Chrome
+     * visible with machine-specific guidance when nothing is usable. Chrome
      * reporting 'downloadable' gets an informational variant - the built-in
      * model can be fetched by simply sending a message.
      */
@@ -848,12 +848,56 @@ class AIChat {
             card.style.display = 'none';
             return;
         }
+        await this.showEngineAvailabilityMessage(engines);
+    }
+
+    /**
+     * Diagnose WHY no engine is usable and render machine-specific guidance:
+     * - WebGPU state: missing entirely, present-but-no-adapter (VMs, remote
+     *   desktops, blocklisted drivers), or usable
+     * - Chrome built-in AI state: unavailable / downloadable / available
+     * Includes the exact chrome://flags recovery steps for the observed case.
+     * @param {Object|null} engines - detectEngines() result
+     */
+    async showEngineAvailabilityMessage(engines) {
+        const card = document.getElementById('aiEngineCard');
+        if (!card) return;
         const text = document.getElementById('aiEngineCardText');
-        if (text) {
-            text.textContent = engines && engines.chromePrompt === 'downloadable'
-                ? "Chrome's built-in AI can be fetched on demand - just send a message and Chrome will download its on-device model (one-time). Or load the portable model below."
-                : 'No on-device AI engine is available yet. Load a small model (~210 MB) that runs entirely in your browser to start chatting.';
+        if (!text) return;
+
+        const chromeState = engines ? engines.chromePrompt : 'unknown';
+        const chromeBuiltInUsable = chromeState === 'available' || chromeState === 'downloading';
+
+        // WebGPU diagnosis: navigator.gpu missing = unsupported; adapter probe
+        // distinguishes "GPU present" from "GPU blocklisted/absent" (VMs,
+        // remote desktops, old drivers).
+        let gpuNote;
+        if (typeof navigator.gpu === 'undefined') {
+            gpuNote = 'WebGPU is not available in this browser (needed by the downloadable model).';
+        } else {
+            let adapter = null;
+            try {
+                adapter = await Promise.race([
+                    navigator.gpu.requestAdapter(),
+                    new Promise(resolve => setTimeout(() => resolve('timeout'), 2500))
+                ]);
+            } catch (error) {
+                adapter = null;
+            }
+            gpuNote = adapter
+                ? 'WebGPU is available.'
+                : 'WebGPU exists but no GPU adapter is available (common on virtual machines, remote desktops, or with blocklisted graphics drivers).';
         }
+
+        let message;
+        if (chromeBuiltInUsable) {
+            message = `${gpuNote} Chrome's built-in AI is ready, so chat still works.`;
+        } else if (chromeState === 'downloadable') {
+            message = `${gpuNote} Chrome's built-in AI can also be fetched on demand - just send a message and Chrome will download its on-device model (one-time).`;
+        } else {
+            message = `${gpuNote} Chrome's built-in AI is not enabled either. To enable it: open chrome://flags, set "Prompt API for Gemini Nano" (chrome://flags/#prompt-api-for-gemini-nano) and "Enables optimization guide on device" (chrome://flags/#optimization-guide-on-device-model) to Enabled, then relaunch Chrome. The downloadable model additionally needs WebGPU - check chrome://gpu for your GPU status.`;
+        }
+        text.textContent = message;
         card.style.display = 'block';
     }
 
@@ -895,7 +939,12 @@ class AIChat {
             if (typeof navigator !== 'undefined' && navigator.onLine === false) {
                 set('You are offline. The model can only be downloaded while online - once downloaded, it works offline from your browser cache.');
             } else if (error.code === 'NO_WEBGPU') {
-                set('WebGPU is not available in this browser - the downloadable model cannot run here. Use Chrome with built-in AI instead.');
+                const hasGpuObject = typeof navigator.gpu !== 'undefined';
+                if (hasGpuObject) {
+                    set('WebGPU exists but no GPU adapter is available (common on VMs, remote desktops, or blocklisted graphics drivers). Check chrome://gpu, or enable chrome://flags/#enable-unsafe-webgpu and relaunch. Alternatively enable Chrome built-in AI: chrome://flags/#prompt-api-for-gemini-nano + chrome://flags/#optimization-guide-on-device-model, then relaunch.');
+                } else {
+                    set('WebGPU is not available in this browser - the downloadable model cannot run here. Enable chrome://flags/#enable-unsafe-webgpu (Linux/VM) and relaunch, or use Chrome built-in AI: chrome://flags/#prompt-api-for-gemini-nano + chrome://flags/#optimization-guide-on-device-model, then relaunch.');
+                }
             } else {
                 set(`Model download failed: ${error.message}`);
             }

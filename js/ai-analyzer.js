@@ -20,6 +20,9 @@ class AIAnalyzer {
 
         // Injectable for tests (defaults to dynamic import of the vendored bundle)
         this.webllmLoader = options.webllmLoader || null;
+        // Injectable runtime source list + importer for the CDN fallback chain
+        this.runtimeUrls = options.runtimeUrls || null;
+        this.runtimeImport = options.runtimeImport || null;
 
         // Injectable DNS analyzer (used by chat tools; set by analysis-controller)
         this.dnsAnalyzer = options.dnsAnalyzer || null;
@@ -39,8 +42,17 @@ class AIAnalyzer {
     // src. Two shipped bugs are guarded by the regression test: a bare
     // specifier fails with "Failed to resolve module specifier", and a
     // page-relative './js/vendor/...' resolves to js/js/vendor/... (404).
-    static get WEBLLM_URL() {
-        return './vendor/web-llm.esm.js';
+    // WebLLM runtime sources, tried in order - mirrors the standalone test
+    // page's proven pattern (esm.run CDN first: the latest 0.2.x has GPU-compat
+    // fixes missing from the older vendored bundle; the vendored file remains
+    // as the offline fallback once the SW runtime-caches it). The vendored URL
+    // is absolute via resolveWebLLMUrl() (script-anchored).
+    static get RUNTIME_SOURCES() {
+        return [
+            'https://esm.run/@mlc-ai/web-llm',
+            'https://esm.sh/@mlc-ai/web-llm',
+            AIAnalyzer.resolveWebLLMUrl()
+        ];
     }
 
     /**
@@ -54,7 +66,7 @@ class AIAnalyzer {
             ? document.querySelector('script[src*="ai-analyzer"]')
             : null;
         const base = scriptEl?.src || (typeof document !== 'undefined' ? document.baseURI : '');
-        return new URL(AIAnalyzer.WEBLLM_URL, base).href;
+        return new URL('./vendor/web-llm.esm.js', base).href;
     }
 
     // Model catalog - default first; bigger options can be exposed later
@@ -501,7 +513,34 @@ class AIAnalyzer {
         if (this.webllmLoader) {
             return await this.webllmLoader();
         }
-        return await import(AIAnalyzer.resolveWebLLMUrl());
+        return await this.importRuntimeFirstAvailable(this.runtimeUrls || AIAnalyzer.RUNTIME_SOURCES, this.runtimeImport);
+    }
+
+    /**
+     * Try each runtime source in order; first successful import wins. All
+     * failures are aggregated into one error with per-source reasons.
+     * Exposed as a separate method so tests can inject a fake importer.
+     * @param {string[]} urls
+     * @param {Function} doImport - dynamic import function (injectable)
+     * @returns {Promise<Object>} The WebLLM module namespace
+     */
+    async importRuntimeFirstAvailable(urls, doImport) {
+        const importer = doImport || ((url) => import(url));
+        const failures = [];
+        for (const url of urls) {
+            try {
+                if (window.logger) window.logger.debug(`Loading WebLLM runtime from ${url}`);
+                const mod = await importer(url);
+                if (window.logger) window.logger.debug(`WebLLM runtime loaded from ${url}`);
+                return mod;
+            } catch (error) {
+                failures.push(`${url}: ${error && error.message ? error.message : error}`);
+                if (window.logger) window.logger.debug(`WebLLM runtime source failed (${url}):`, error);
+            }
+        }
+        const error = new Error(`All WebLLM runtime sources failed: ${failures.join(' | ')}`);
+        error.code = 'RUNTIME_LOAD_FAILED';
+        throw error;
     }
 
     /**
