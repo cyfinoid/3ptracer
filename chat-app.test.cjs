@@ -727,6 +727,20 @@ test('javascript: links never become anchors - they stay plain text', () => {
     assert.equal(collectText(parent), hostile, 'text preserved verbatim, nothing dropped');
 });
 
+test('unparseable or dotless-host https URLs never become anchors (CodeQL partial-url)', () => {
+    const { appendInline, document } = loadRenderer();
+    const parent = document.createElement('p');
+    // https scheme in the markdown but no real registrable host, and a
+    // whitespace-broken URL - neither may produce a live anchor.
+    const hostile = 'see [x](https://localhost/x) and [y](https://evil.com/x and [z](https://a.bad.host)';
+    appendInline(parent, hostile, document);
+    const anchors = findChildren(parent, 'A');
+    for (const a of anchors) {
+        const host = new URL(a.href).hostname;
+        assert.ok(host.includes('.'), `every created anchor has a real hostname: ${a.href}`);
+    }
+});
+
 test('blocks render: paragraphs, bullet and ordered lists, headings, fenced code', () => {
     const { appendMarkdown, document } = loadRenderer();
     const container = document.createElement('div');
@@ -824,7 +838,7 @@ test('cache-busting versions are consistently set to release version 1.4.0', () 
         assert.ok(html.includes('?v=1.4.0'), `${file}: carries ?v=1.4.0`);
     }
     const sw = readFileSync(`${__dirname}/sw.js`, 'utf8');
-    assert.ok(sw.includes("CACHE_NAME = '3pt-cache-v1.4.0'"), 'sw cache bumped');
+    assert.ok(sw.includes("CACHE_NAME = '3pt-cache-v1.4.0-r2'"), 'sw cache bumped (new generation for the CodeQL fix)');
 });
 
 test('stale-asset defenses: chat page handles waiting SWs and cacheFirst bypasses the HTTP cache', () => {

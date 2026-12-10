@@ -8,7 +8,10 @@
 // For local development, use: python3 -m http.server 8000
 // Then open: http://localhost:8000
 
-const CACHE_NAME = '3pt-cache-v1.4.0';
+// -r2: same release (v1.4.0) but a NEW cache-generation name, so browsers
+// that installed the pre-CodeQL-fix generation swap to the corrected one
+// (generation names are compared, not ordered - the string must differ).
+const CACHE_NAME = '3pt-cache-v1.4.0-r2';
 // NOTE: js/vendor/web-llm.esm.js is intentionally NOT precached here - it is
 // lazy-loaded (dynamic import) only when the user opts into the downloadable
 // on-device model (Issue #15). Runtime fetches are still cached by cacheFirst.

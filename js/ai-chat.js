@@ -1320,12 +1320,28 @@ class AIChat {
                 code.textContent = match[6];
                 parent.appendChild(code);
             } else if (match[8] !== undefined) {
-                const anchor = doc.createElement('a');
-                anchor.href = match[9];
-                anchor.textContent = match[8];
-                anchor.target = '_blank';
-                anchor.rel = 'noopener noreferrer';
-                parent.appendChild(anchor);
+                // Model output is untrusted: a link is only created when the
+                // URL survives strict parsing, is https, and has a real
+                // hostname (CodeQL js/partial-url). Everything else renders
+                // as plain text, so javascript:/data: URLs and hostless or
+                // exotic values can never become live anchors.
+                let parsedHref = null;
+                try {
+                    const candidate = new URL(match[9]);
+                    if (candidate.protocol === 'https:' && candidate.hostname.includes('.')) {
+                        parsedHref = candidate.href;
+                    }
+                } catch (e) { /* not a parseable URL - falls through to plain text */ }
+                if (parsedHref) {
+                    const anchor = doc.createElement('a');
+                    anchor.href = parsedHref;
+                    anchor.textContent = match[8];
+                    anchor.target = '_blank';
+                    anchor.rel = 'noopener noreferrer';
+                    parent.appendChild(anchor);
+                } else {
+                    parent.appendChild(doc.createTextNode('[' + match[8] + '](' + match[9] + ')'));
+                }
             }
             lastIndex = pattern.lastIndex;
         }
