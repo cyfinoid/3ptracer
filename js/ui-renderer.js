@@ -2169,7 +2169,10 @@ class UIRenderer {
         
         // Count subdomains with Shodan data (exclude private IPs from scan counts)
         const scannableSubdomains = allSubdomains.filter(s => !s.isPrivateIP && !(s.shodanInfo && s.shodanInfo.notApplicable));
-        const privateIPCount = allSubdomains.length - scannableSubdomains.length;
+        // "internal" = the IP is private; public-but-not-indexed hosts are
+        // counted separately so they are not mislabeled as internal.
+        const internalCount = allSubdomains.filter(s => !!s.isPrivateIP).length;
+        const notIndexedCount = allSubdomains.filter(s => window.CommonUtils.isShodanNotIndexed(s)).length;
         const withShodanQueried = scannableSubdomains.filter(s => s.shodanInfo !== null && s.shodanInfo !== undefined);
         const withShodanData = scannableSubdomains.filter(s => s.shodanInfo && s.shodanInfo.hasData);
         const withPorts = scannableSubdomains.filter(s => s.shodanInfo && s.shodanInfo.ports && s.shodanInfo.ports.length > 0);
@@ -2187,7 +2190,7 @@ class UIRenderer {
                     <span style="display: inline-block; animation: pulse 1.5s infinite;">⏳</span>
                     <strong>Loading port scan data...</strong> 
                     <span style="color: var(--text-secondary);">Querying Shodan InternetDB for open ports and vulnerabilities. This table will update automatically.</span>
-                    <span style="float: right; color: var(--text-secondary);">${withShodanQueried.length}/${scannableSubdomains.length} IPs scanned${privateIPCount > 0 ? ` (${privateIPCount} internal)` : ''}</span>
+                    <span style="float: right; color: var(--text-secondary);">${withShodanQueried.length}/${scannableSubdomains.length} IPs scanned${internalCount > 0 ? ` (${internalCount} internal)` : ''}${notIndexedCount > 0 ? ` (${notIndexedCount} not in Shodan index)` : ''}</span>
                 </div>`;
         }
         
@@ -2232,12 +2235,20 @@ class UIRenderer {
             const provider = subdomain.vendor?.vendor || subdomain.asnInfo?.isp || 'Unknown';
             const shodanInfo = subdomain.shodanInfo;
             const hasValidIP = ip && ip !== 'N/A';
-            const isPrivate = subdomain.isPrivateIP || (shodanInfo && shodanInfo.notApplicable);
-            
+            // "Internal" means the IP itself is private (RFC1918/loopback/
+            // link-local). A public IP that Shodan simply does not index
+            // (residential ranges) is NOT internal - it gets its own label
+            // instead of being lumped in (observed: blackice.home.wisser.se).
+            const isPrivate = !!subdomain.isPrivateIP;
+            const notIndexed = window.CommonUtils.isShodanNotIndexed(subdomain);
+
             // Format ports - link to Shodan host page
             let portsHtml = '';
             if (isPrivate) {
                 portsHtml = '<span style="color: var(--text-secondary); font-style: italic;" title="Internal/private IP - not scannable from the internet">Internal IP</span>';
+            } else if (notIndexed) {
+                const reason = (shodanInfo && shodanInfo.reason) || 'Public IP not indexed by Shodan InternetDB';
+                portsHtml = `<span style="color: var(--text-secondary); font-style: italic;" title="${window.CommonUtils.escapeHtml(reason)}">Not indexed</span>`;
             } else if (shodanInfo === null || shodanInfo === undefined) {
                 portsHtml = '<span style="color: var(--text-secondary);" title="Scanning...">⏳</span>';
             } else if (shodanInfo && shodanInfo.ports && shodanInfo.ports.length > 0) {
@@ -2247,11 +2258,14 @@ class UIRenderer {
             } else {
                 portsHtml = '<span style="color: var(--text-secondary);">—</span>';
             }
-            
+
             // Format vulnerabilities
             let vulnsHtml = '<span style="color: #28a745;">None</span>';
             if (isPrivate) {
                 vulnsHtml = '<span style="color: var(--text-secondary); font-style: italic;" title="Internal/private IP - not scannable from the internet">N/A</span>';
+            } else if (notIndexed) {
+                const reason = (shodanInfo && shodanInfo.reason) || 'Public IP not indexed by Shodan InternetDB';
+                vulnsHtml = `<span style="color: var(--text-secondary); font-style: italic;" title="${window.CommonUtils.escapeHtml(reason)}">Not indexed</span>`;
             } else if (shodanInfo && shodanInfo.vulns && shodanInfo.vulns.length > 0) {
                 const vulnLinks = shodanInfo.vulns.slice(0, 3).map(cve => 
                     `<a href="https://nvd.nist.gov/vuln/detail/${encodeURIComponent(cve)}" target="_blank" rel="noopener" class="cve-link" style="color: #dc3545;">${window.CommonUtils.escapeHtml(cve)}</a>`

@@ -815,16 +815,16 @@ test('chat.html enables the AI gate before common.js and reuses the shared chat 
     }
 });
 
-test('cache-busting versions are consistently bumped to 1.3.6', () => {
+test('cache-busting versions are consistently bumped to 1.3.7', () => {
     for (const file of ['index.html', 'about.html', 'chat.html']) {
         const html = readFileSync(`${__dirname}/${file}`, 'utf8');
-        for (const stale of ['?v=1.2.8', '?v=1.3.0', '?v=1.3.1', '?v=1.3.2', '?v=1.3.3', '?v=1.3.4', '?v=1.3.5']) {
+        for (const stale of ['?v=1.2.8', '?v=1.3.0', '?v=1.3.1', '?v=1.3.2', '?v=1.3.3', '?v=1.3.4', '?v=1.3.5', '?v=1.3.6']) {
             assert.ok(!html.includes(stale), `${file}: ×`);
         }
-        assert.ok(html.includes('?v=1.3.6'), `${file}: carries ?v=1.3.6`);
+        assert.ok(html.includes('?v=1.3.7'), `${file}: carries ?v=1.3.7`);
     }
     const sw = readFileSync(`${__dirname}/sw.js`, 'utf8');
-    assert.ok(sw.includes("CACHE_NAME = '3pt-cache-v1.3.6'"), 'sw cache bumped');
+    assert.ok(sw.includes("CACHE_NAME = '3pt-cache-v1.3.7'"), 'sw cache bumped');
 });
 
 test('stale-asset defenses: chat page handles waiting SWs and cacheFirst bypasses the HTTP cache', () => {

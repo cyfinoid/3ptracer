@@ -173,6 +173,23 @@ const CommonUtils = {
     getSubdomainCanonicalIPv4(subdomain) {
         const list = this.collectSubdomainIPv4Addresses(subdomain);
         return list.length > 0 ? list[0] : null;
+    },
+
+    /**
+     * True when Shodan coverage was skipped for a reason OTHER than the IP
+     * being internal: a public IP that Shodan simply does not index
+     * (residential/dynamic ranges) or a failed lookup. Such hosts are public
+     * and must NOT be labeled "Internal IP" (observed live:
+     * blackice.home.wisser.se -> 217.208.229.135, public Telia Sweden,
+     * mislabeled because Shodan has no entry for it).
+     *
+     * @param {object} subdomain - Subdomain entry ({isPrivateIP, shodanInfo})
+     * @returns {boolean}
+     */
+    isShodanNotIndexed(subdomain) {
+        if (!subdomain || subdomain.isPrivateIP) return false;
+        const shodan = subdomain.shodanInfo;
+        return !!(shodan && shodan.notApplicable);
     }
 };
 

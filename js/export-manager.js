@@ -333,12 +333,16 @@ class ExportManager {
                         const subdomain = sub.subdomain || sub.name || sub;
                         const ip = sub.ip || sub.ipAddresses?.[0] || 'N/A';
                         const provider = sub.asnInfo?.org || sub.provider || 'Unknown';
-                        const isPrivate = sub.isPrivateIP || (sub.shodanInfo && sub.shodanInfo.notApplicable);
-                        
+                        const isPrivate = !!sub.isPrivateIP;
+                        const notIndexed = window.CommonUtils.isShodanNotIndexed(sub);
+
                         let ports = 'N/A';
                         let vulns = 'None';
                         if (isPrivate) {
                             ports = 'Internal IP';
+                            vulns = 'N/A';
+                        } else if (notIndexed) {
+                            ports = 'Not in Shodan index';
                             vulns = 'N/A';
                         } else if (sub.shodanInfo && sub.shodanInfo.hasData) {
                             if (sub.shodanInfo.ports && sub.shodanInfo.ports.length > 0) {
@@ -1112,13 +1116,17 @@ class ExportManager {
                 const provider = subdomain.provider || subdomain.service || 
                                (subdomain.asnInfo ? subdomain.asnInfo.org : 'Unknown');
                 
-                const isPrivate = subdomain.isPrivateIP || (subdomain.shodanInfo && subdomain.shodanInfo.notApplicable);
-                
+                const isPrivate = !!subdomain.isPrivateIP;
+                const notIndexed = window.CommonUtils.isShodanNotIndexed(subdomain);
+
                 let openPorts = 'N/A';
                 let vulnerabilities = 'None';
-                
+
                 if (isPrivate) {
                     openPorts = 'Internal IP';
+                    vulnerabilities = 'N/A';
+                } else if (notIndexed) {
+                    openPorts = 'Not in Shodan index';
                     vulnerabilities = 'N/A';
                 } else if (subdomain.shodanInfo && subdomain.shodanInfo.hasData) {
                     if (subdomain.shodanInfo.ports && subdomain.shodanInfo.ports.length > 0) {
@@ -1520,7 +1528,8 @@ class ExportManager {
                 const provider = subdomain.provider || subdomain.service || 
                                (subdomain.asnInfo ? subdomain.asnInfo.org : 'Unknown');
                 
-                const isPrivate = subdomain.isPrivateIP || (subdomain.shodanInfo && subdomain.shodanInfo.notApplicable);
+                const isPrivate = !!subdomain.isPrivateIP;
+                const notIndexed = window.CommonUtils.isShodanNotIndexed(subdomain);
                 
                 // ASN info
                 const country = subdomain.asnInfo ? subdomain.asnInfo.country || subdomain.asnInfo.location : 'Unknown';
@@ -1535,6 +1544,12 @@ class ExportManager {
                 
                 if (isPrivate) {
                     openPorts = 'Internal IP';
+                    vulnerabilities = 'N/A';
+                    shodanHostnames = 'N/A';
+                    shodanTags = 'N/A';
+                    cpes = 'N/A';
+                } else if (notIndexed) {
+                    openPorts = 'Not in Shodan index';
                     vulnerabilities = 'N/A';
                     shodanHostnames = 'N/A';
                     shodanTags = 'N/A';
