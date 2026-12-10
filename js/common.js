@@ -1,3 +1,16 @@
+// ==========================================
+// AI Assistant feature gate
+// Flip AI_CONFIG.ENABLED to true to enable the AI sidebar, chat, on-device
+// model loading, and summaries. When false (default), the AI scripts skip
+// initialization entirely and the sidebar UI is removed at startup - no AI
+// setup, no model loading, no engine probing runs at all.
+// An existing window.AI_CONFIG is respected (lets tests and embedders force
+// the gate before scripts load).
+// ==========================================
+if (typeof window.AI_CONFIG === 'undefined') {
+    window.AI_CONFIG = { ENABLED: false };
+}
+
 // Common Utilities - Shared functions used across multiple modules
 // This file should be loaded before other JS files that depend on it
 

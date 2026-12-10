@@ -1159,8 +1159,12 @@ class AIChat {
     }
 }
 
-// Global instances (repo convention: window.<module>)
-window.aiFindingsStore = new AIFindingsStore();
-window.aiChat = new AIChat(window.aiAnalyzer, window.aiFindingsStore);
-const aiChatBudgetEl = document.getElementById('aiChatBudget');
-if (aiChatBudgetEl) aiChatBudgetEl.textContent = `DNS lookups left in budget: ${window.aiChat.dnsBudget}`;
+// Global instances (repo convention: window.<module>).
+// Feature-gated: initialized only when AI_CONFIG.ENABLED is true, or when no
+// AI_CONFIG is present at all (standalone/test pages keep working unchanged).
+if (typeof window.AI_CONFIG === 'undefined' || window.AI_CONFIG.ENABLED) {
+    window.aiFindingsStore = new AIFindingsStore();
+    window.aiChat = new AIChat(window.aiAnalyzer || new AIAnalyzer(), window.aiFindingsStore);
+    const aiChatBudgetEl = document.getElementById('aiChatBudget');
+    if (aiChatBudgetEl) aiChatBudgetEl.textContent = `DNS lookups left in budget: ${window.aiChat.dnsBudget}`;
+}

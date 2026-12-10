@@ -614,7 +614,8 @@ function closeAISidebar() {
  */
 async function loadAndDisplayAnalysis(record) {
     // AI contexts must be set BEFORE rendering - the sidebar summary is
-    // refreshed from them during displayResults.
+    // refreshed from them during displayResults. Skipped when the AI feature
+    // gate is disabled (window.aiChat/aiAnalyzer never initialize).
     if (window.aiAnalyzer) {
         window.aiAnalyzer.setContext(record.processedData, record.securityResults || {}, record.interestingFindings || []);
     }
@@ -737,6 +738,12 @@ window.addEventListener('3ptracer:analysis-persisted', function(event) {
 
 // Initialize app when DOM is ready
 document.addEventListener('DOMContentLoaded', function() {
+    // AI feature gate: when disabled, strip the sidebar UI entirely. The AI
+    // scripts also skip initialization, so nothing AI-related runs at all.
+    if (!(window.AI_CONFIG && window.AI_CONFIG.ENABLED)) {
+        document.querySelectorAll('#aiSidebar, #aiSidebarToggle, #aiSidebarBackdrop').forEach(el => el.remove());
+    }
+
     // L3: Register service worker for PWA
     registerServiceWorker();
 
@@ -912,6 +919,7 @@ async function importAnalysisData(importData) {
         // Hand the imported data to the AI modules BEFORE rendering (the
         // sidebar summary refreshes from this context at render time). Without
         // this, imported analyses were invisible to the AI chat and summary.
+        // Skipped when the AI feature gate is disabled.
         if (window.aiAnalyzer) {
             window.aiAnalyzer.setContext(processedData, securityResults, interestingFindings);
         }

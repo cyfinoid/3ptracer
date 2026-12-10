@@ -739,5 +739,10 @@ class AIAnalyzer {
     }
 }
 
-// Single global instance (repo convention: window.<module>)
-window.aiAnalyzer = new AIAnalyzer();
+// Single global instance (repo convention: window.<module>).
+// Feature-gated: initialized only when AI_CONFIG.ENABLED is true, or when no
+// AI_CONFIG is present at all (standalone/test pages define no gate and keep
+// working unchanged). index.html/common.js set ENABLED: false to disable.
+if (typeof window.AI_CONFIG === 'undefined' || window.AI_CONFIG.ENABLED) {
+    window.aiAnalyzer = new AIAnalyzer();
+}
