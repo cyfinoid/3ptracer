@@ -462,7 +462,7 @@ If you modify the file structure, update:
 - Removed duplicate `createSubdomainLink()` method in ui-renderer.js
 - Removed ~300 lines of dead code
 
-### Files Currently in Use (as of v1.3.1)
+### Files Currently in Use (as of v1.4.0)
 **JavaScript (15 files):**
 1. common.js
 2. logger.js

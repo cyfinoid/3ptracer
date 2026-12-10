@@ -1,7 +1,7 @@
 # Implementation Plan — Issues #15 + #18: On-device AI augmentation & chat mode
 
 Sources: [#15 AI augumentation](https://github.com/cyfinoid/3ptracer/issues/15) · [#18 ai interactive chat mode](https://github.com/cyfinoid/3ptracer/issues/18)
-Target: **v1.2.0** · Branch: `bh-eu-prep` · Status: **implemented (M0–M3 on this branch); manual browser verification pending**
+Target: **v1.2.0** · Branch: `bh-eu-prep` · Status: **shipped in v1.4.0 (2026-12-10)** (target was v1.2.0; version moved up because the 1.2.x/1.3.x series was consumed by internal cache-bust iterations)
 
 ## Maintainer direction (from issue threads + this session)
 
