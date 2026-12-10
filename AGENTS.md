@@ -461,8 +461,8 @@ If you modify the file structure, update:
 - Removed duplicate `createSubdomainLink()` method in ui-renderer.js
 - Removed ~300 lines of dead code
 
-### Files Currently in Use (as of v1.2.0)
-**JavaScript (13 files):**
+### Files Currently in Use (as of v1.3.1)
+**JavaScript (15 files):**
 1. common.js
 2. logger.js
 3. app.js
@@ -473,9 +473,11 @@ If you modify the file structure, update:
 8. analysis-controller.js
 9. ai-analyzer.js
 10. ai-chat.js
-11. export-manager.js
-12. visualizer.js
-13. theme-toggle.js
+11. chat-app.js (chat.html page controller - experimental AI Chat)
+12. export-manager.js
+13. visualizer.js
+14. storage-manager.js
+15. theme-toggle.js
 
 **Vendored runtime (lazy-loaded, not precached):**
 - js/vendor/web-llm.esm.js (on-device AI fallback engine, Issue #15)
@@ -483,8 +485,9 @@ If you modify the file structure, update:
 **CSS (1 file):**
 - style.css
 
-**HTML (2 files):**
+**HTML (3 files):**
 - index.html
+- chat.html (experimental AI Chat over stored analyses)
 - about.html
 
 ## Notes for AI Agents

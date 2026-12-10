@@ -43,14 +43,18 @@ class AIChat {
         // chat and summary survive page reloads.
         this.analysisId = null;
         this.transcript = [];
+        // Interval (ms) between "still working" status heartbeats while a
+        // model call is pending. 0 disables (tests).
+        this.stallStatusIntervalMs = AIChat.STALL_STATUS_INTERVAL_MS;
         // Smaller models get a reduced tool set (multi-step tool use is
         // unreliable) - but it must still cover the core read-only questions:
         // stats, scan summary, services, subdomains (with ports), security
-        // issues, email posture, budgeted DNS lookups, and findings I/O.
-        // Complex-args tools (compareScans) and listScans stay excluded.
+        // issues, stored DNS records, email posture, budgeted DNS lookups,
+        // and findings I/O. Complex-args tools (compareScans) and
+        // listScans/getCertificatePosture stay excluded.
         this.webllmToolNames = [
             'getStats', 'getScanSummary', 'getServices', 'getSubdomains',
-            'getSecurityIssues', 'getCertificatePosture', 'getEmailSecurity',
+            'getSecurityIssues', 'getDnsRecords', 'getEmailSecurity',
             'lookupDNS', 'storeFinding', 'listFindings'
         ];
     }
@@ -104,6 +108,16 @@ class AIChat {
             // requiring them here guarantees schema-conforming output is parseable
             required: ['action', 'tool', 'answer']
         };
+    }
+
+    /**
+     * Heartbeat interval for pending model calls. Chrome's first-use built-in
+     * model download happens INSIDE promptChrome's session create() and can
+     * keep the promise pending for minutes with no exception - without a
+     * heartbeat the status line silently freezes at "Thinking...".
+     */
+    static get STALL_STATUS_INTERVAL_MS() {
+        return 15000;
     }
 
     getTools(forWebLLM = false) {
@@ -546,31 +560,38 @@ class AIChat {
             } catch (error) {
                 if (engine.type !== 'chrome-prompt') throw error;
                 // Chrome engine failed mid-loop - fall back to an already-loaded
-                // WebLLM model instead of failing the whole question.
-                if (this.aiAnalyzer.hasWebLLMEngine()) {
-                    if (window.logger) window.logger.debug('Chrome engine failed in chat, falling back to WebLLM:', error);
+                // portable model (WebLLM or transformers.js) instead of failing
+                // the whole question.
+                const portable = this.aiAnalyzer.hasWebLLMEngine() ? 'webllm'
+                    : (this.aiAnalyzer.hasTJSEngine() ? 'transformers' : null);
+                if (portable) {
+                    if (window.logger) window.logger.debug(`Chrome engine failed in chat, falling back to ${portable}:`, error);
                     if (typeof handlers.onStatus === 'function') {
                         handlers.onStatus('Chrome on-device engine failed - retrying with the downloaded model...');
                     }
                     this.aiAnalyzer.resetPromptSession();
-                    return await this.runAgentLoop({ type: 'webllm' }, question, handlers);
+                    return await this.runAgentLoop({ type: portable }, question, handlers);
                 }
                 // WebLLM not loaded in this session - but if the user downloaded
                 // the model before, the weights are cached and re-init is quick
-                // (no re-download). This covers the common reload case.
-                try {
-                    if (typeof handlers.onStatus === 'function') {
-                        handlers.onStatus('Chrome on-device engine failed - loading the downloaded model...');
-                    }
-                    await this.aiAnalyzer.loadWebLLM({
-                        onProgress: (p) => {
-                            if (typeof handlers.onStatus === 'function' && p?.status) handlers.onStatus(p.status);
+                // (no re-download). This covers the common reload case. The
+                // chat page disables this auto-load (allowWebLLMAutoLoad) so a
+                // model download never starts without an explicit button click.
+                if (this.allowWebLLMAutoLoad !== false) {
+                    try {
+                        if (typeof handlers.onStatus === 'function') {
+                            handlers.onStatus('Chrome on-device engine failed - loading the downloaded model...');
                         }
-                    });
-                    this.aiAnalyzer.resetPromptSession();
-                    return await this.runAgentLoop({ type: 'webllm' }, question, handlers);
-                } catch (loadError) {
-                    if (window.logger) window.logger.debug('WebLLM fallback unavailable:', loadError);
+                        await this.aiAnalyzer.loadWebLLM({
+                            onProgress: (p) => {
+                                if (typeof handlers.onStatus === 'function' && p?.status) handlers.onStatus(p.status);
+                            }
+                        });
+                        this.aiAnalyzer.resetPromptSession();
+                        return await this.runAgentLoop({ type: 'webllm' }, question, handlers);
+                    } catch (loadError) {
+                        if (window.logger) window.logger.debug('WebLLM fallback unavailable:', loadError);
+                    }
                 }
                 // No fallback possible - surface actionable guidance instead of
                 // the raw Chrome error (e.g. flag-gated model execution).
@@ -617,23 +638,50 @@ class AIChat {
      * (weights live in the browser cache). Chrome built-in AI is preferred
      * only when nothing is loaded: 'available'/'downloading' gives the best
      * tool-use quality; 'downloadable' means Chrome would fetch its model on
-     * first use (requires network - not viable offline).
+     * first use (requires network - not viable offline). The portable engines
+     * are the WebLLM (MLC) runtime and the transformers.js (ONNX/WebGPU)
+     * runtime used by the chat page's model catalog.
      */
     async acquireEngine() {
         const engines = await this.aiAnalyzer.detectEngines();
         if (this.aiAnalyzer.hasWebLLMEngine()) {
             return { type: 'webllm' };
         }
+        if (this.aiAnalyzer.hasTJSEngine()) {
+            return { type: 'transformers' };
+        }
         if (engines.chromePrompt === 'available' || engines.chromePrompt === 'downloading') {
             return { type: 'chrome-prompt' };
         }
         if (engines.chromePrompt === 'downloadable') {
-            return { type: 'chrome-prompt' };
+            // Chrome still needs to fetch its built-in model - create() will
+            // download it inside the first prompt call (minutes, no exception).
+            return { type: 'chrome-prompt', chromeDownloadable: true };
         }
-        const error = new Error('No on-device AI engine available. Load a model (button in the AI Assistant section) or use Chrome with built-in AI.');
+        const error = new Error('No on-device AI engine available. Load a model first (the model picker on the chat page, or the AI sidebar), or use Chrome with built-in AI.');
         error.code = 'NO_ENGINE';
         error.engines = engines;
         throw error;
+    }
+
+    /**
+     * Heartbeat for pending model calls. Without it the status line freezes
+     * at "Thinking..." while Chrome downloads its built-in model inside
+     * session create() (minutes, no exception) or a slow model warms up.
+     * @param {Function} onStatus - Status sink
+     * @returns {number|null} Interval handle (null when disabled)
+     */
+    startStallStatusTimer(onStatus) {
+        if (!this.stallStatusIntervalMs || this.stallStatusIntervalMs <= 0) return null;
+        let elapsed = 0;
+        return setInterval(() => {
+            elapsed += this.stallStatusIntervalMs;
+            // Deliberately download-agnostic: the model may be present but the
+            // session deadlocked (observed past "Downloading model... 100%").
+            // A genuinely dead call ends with a CHROME_MODEL_STALLED error that
+            // carries the recovery steps.
+            onStatus(`Still working (${Math.round(elapsed / 1000)}s)... waiting on the on-device model.`);
+        }, this.stallStatusIntervalMs);
     }
 
     /**
@@ -644,8 +692,8 @@ class AIChat {
         const onToolCall = typeof handlers.onToolCall === 'function' ? handlers.onToolCall : () => {};
         const onStatus = typeof handlers.onStatus === 'function' ? handlers.onStatus : () => {};
 
-        const tools = this.getTools(engine.type === 'webllm');
-        const transcript = engine.type === 'webllm'
+        const tools = this.getTools(engine.type !== 'chrome-prompt');
+        const transcript = engine.type !== 'chrome-prompt'
             ? [{ role: 'system', content: this.buildSystemPrompt(tools) }, { role: 'user', content: question }]
             : null;
         const toolCalls = [];
@@ -659,12 +707,29 @@ class AIChat {
         for (let iteration = 0; iteration < this.maxToolIterations; iteration++) {
             onStatus(iteration === 0 ? 'Thinking...' : `Step ${iteration + 1}...`);
             let raw;
+            // While the model call is pending the status would otherwise
+            // freeze: Chrome's first-use built-in model download happens
+            // INSIDE promptChrome's session create() and can keep the promise
+            // pending for minutes without ever throwing.
+            const stallTimer = this.startStallStatusTimer(onStatus);
             try {
                 if (engine.type === 'chrome-prompt') {
-                    raw = await this.aiAnalyzer.promptChrome(nextUserMessage, () => {}, {
+                    if (iteration === 0 && engine.chromeDownloadable) {
+                        onStatus('Chrome is fetching its built-in model (one-time download, can take several minutes)...');
+                    }
+                    raw = await this.aiAnalyzer.promptChrome(nextUserMessage, (text) => {
+                        // Surface the one-time model download progress; the
+                        // other onChunk payloads are cumulative answer text -
+                        // never status material.
+                        if (typeof text === 'string' && text.indexOf('Downloading model') === 0) {
+                            onStatus(text);
+                        }
+                    }, {
                         systemPrompt: this.buildSystemPrompt(this.getTools(false)),
                         responseConstraint: useConstraint ? AIChat.DECISION_SCHEMA : undefined
                     });
+                } else if (engine.type === 'transformers') {
+                    raw = await this.aiAnalyzer.chatTJS(transcript, () => {});
                 } else {
                     raw = await this.aiAnalyzer.chatWebLLM(transcript, () => {});
                 }
@@ -694,6 +759,8 @@ class AIChat {
                     continue;
                 }
                 throw promptError;
+            } finally {
+                if (stallTimer) clearInterval(stallTimer);
             }
 
             const decision = this.parseDecision(raw);
@@ -767,15 +834,19 @@ class AIChat {
     }
 
     /**
-     * Recognize engine-gating failures - Chrome reports the Prompt API as
-     * available but execution is blocked by a disabled flag (observed live:
-     * "The feature flag gating model execution was disabled"). These must go
-     * to the engine fallback, not the constraint retry.
+     * Recognize engine-level failures that a constraint retry cannot fix:
+     * flag-gated execution (observed: "The feature flag gating model execution
+     * was disabled") and watchdog-declared stalls (CHROME_MODEL_STALLED -
+     * session create/prompt hanging past the no-progress window). Both must
+     * reach the engine fallback / actionable error immediately instead of
+     * burning an iteration on a pointless retry.
      * @param {Error} error
      * @returns {boolean}
      */
     isEngineGatingError(error) {
-        return !!error && typeof error.message === 'string' && /flag|disabled/i.test(error.message);
+        if (!error) return false;
+        if (error.code === 'CHROME_MODEL_STALLED') return true;
+        return typeof error.message === 'string' && /flag|disabled/i.test(error.message);
     }
 
     buildSystemPrompt(tools) {
@@ -1034,14 +1105,20 @@ class AIChat {
      */
     async loadSession() {
         if (!window.storageManager || this.analysisId === null) return;
+        // Session-switch guard: while the IndexedDB read below is in flight,
+        // the user may select another analysis (setContext resets analysisId).
+        // Applying a stale transcript after that would corrupt the NEW
+        // analysis's stored session on the next persistSession() - so verify
+        // the context still points at the analysis we loaded for.
+        const targetId = this.analysisId;
         let session;
         try {
-            session = await window.storageManager.loadAiSession(this.analysisId);
+            session = await window.storageManager.loadAiSession(targetId);
         } catch (error) {
             if (window.logger) window.logger.debug('Chat session load failed:', error);
             return;
         }
-        if (!session) return;
+        if (!session || this.analysisId !== targetId) return;
 
         // Refill the persistent transcript BEFORE replaying to the DOM: the
         // next persistSession() must write back history + new lines, not just
@@ -1126,8 +1203,143 @@ class AIChat {
     }
 
     /**
+     * Render model prose as SAFE markdown into a container. Model output is
+     * untrusted (issue #18 watchdog §2), so the tree is built exclusively
+     * with createElement/createTextNode/textContent - innerHTML is never
+     * touched. Supported subset: paragraphs, **bold**, *italic*, `code`,
+     * fenced ``` code blocks, -/* unordered and 1. ordered lists, # headings,
+     * and [label](https://…) links (https only; anything else renders as
+     * plain text, so `javascript:` URLs can never become anchors).
+     * @param {HTMLElement} container - Target element (content is appended)
+     * @param {string} text - Raw model prose (markdown)
+     * @param {Document} doc - Document used for node creation (injectable)
+     */
+    static appendMarkdown(container, text, doc) {
+        if (!doc) {
+            container.textContent = String(text || '');
+            return;
+        }
+        const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
+        let listEl = null;
+        let paraEl = null;
+        let codeEl = null;
+        let inFence = false;
+
+        const closePara = () => { paraEl = null; };
+        const closeList = () => { listEl = null; };
+
+        for (const rawLine of lines) {
+            if (/^\s*```/.test(rawLine)) {
+                if (inFence) {
+                    inFence = false;
+                    codeEl = null;
+                } else {
+                    inFence = true;
+                    const pre = doc.createElement('pre');
+                    codeEl = doc.createElement('code');
+                    pre.appendChild(codeEl);
+                    container.appendChild(pre);
+                }
+                closePara();
+                closeList();
+                continue;
+            }
+            if (inFence) {
+                codeEl.appendChild(doc.createTextNode(rawLine + '\n'));
+                continue;
+            }
+
+            const trimmed = rawLine.trim();
+            if (!trimmed) {
+                closePara();
+                closeList();
+                continue;
+            }
+
+            const heading = trimmed.match(/^#{1,6}\s+(.+)$/);
+            const bullet = trimmed.match(/^[-*•]\s+(.+)$/);
+            const ordered = trimmed.match(/^(\d{1,3})[.)]\s+(.+)$/);
+
+            if (bullet || ordered) {
+                closePara();
+                const wanted = ordered ? 'OL' : 'UL';
+                if (!listEl || listEl.tagName !== wanted) {
+                    listEl = doc.createElement(ordered ? 'ol' : 'ul');
+                    container.appendChild(listEl);
+                }
+                const item = doc.createElement('li');
+                AIChat.appendInlineMarkdown(item, bullet ? bullet[1] : ordered[2], doc);
+                listEl.appendChild(item);
+                continue;
+            }
+
+            if (heading) {
+                closePara();
+                closeList();
+                const headingEl = doc.createElement('p');
+                headingEl.className = 'ai-chat-heading';
+                AIChat.appendInlineMarkdown(headingEl, heading[1], doc);
+                container.appendChild(headingEl);
+                continue;
+            }
+
+            if (!paraEl) {
+                paraEl = doc.createElement('p');
+                container.appendChild(paraEl);
+            } else {
+                paraEl.appendChild(doc.createElement('br'));
+            }
+            AIChat.appendInlineMarkdown(paraEl, trimmed, doc);
+        }
+    }
+
+    /**
+     * Append inline markdown (**bold**, *italic*, `code`, links) as DOM
+     * nodes. Unmatched text is appended as plain text nodes - escaping is
+     * inherent because raw model text only ever flows through createTextNode.
+     * @private
+     */
+    static appendInlineMarkdown(parent, text, doc) {
+        const pattern = /(\*\*([^*]+)\*\*)|(\*([^*]+)\*)|(`([^`]+)`)|(\[([^\]]+)\]\((https?:\/\/[^)\s]+)\))/g;
+        let lastIndex = 0;
+        let match;
+        while ((match = pattern.exec(text)) !== null) {
+            if (match.index > lastIndex) {
+                parent.appendChild(doc.createTextNode(text.slice(lastIndex, match.index)));
+            }
+            if (match[2] !== undefined) {
+                const strong = doc.createElement('strong');
+                strong.textContent = match[2];
+                parent.appendChild(strong);
+            } else if (match[4] !== undefined) {
+                const em = doc.createElement('em');
+                em.textContent = match[4];
+                parent.appendChild(em);
+            } else if (match[6] !== undefined) {
+                const code = doc.createElement('code');
+                code.textContent = match[6];
+                parent.appendChild(code);
+            } else if (match[8] !== undefined) {
+                const anchor = doc.createElement('a');
+                anchor.href = match[9];
+                anchor.textContent = match[8];
+                anchor.target = '_blank';
+                anchor.rel = 'noopener noreferrer';
+                parent.appendChild(anchor);
+            }
+            lastIndex = pattern.lastIndex;
+        }
+        if (lastIndex < text.length) {
+            parent.appendChild(doc.createTextNode(text.slice(lastIndex)));
+        }
+    }
+
+    /**
      * Append one chat line to the log. All dynamic content goes through
-     * textContent - model output and DNS data are untrusted.
+     * textContent - model output and DNS data are untrusted. Visual styling
+     * lives in style.css (.ai-chat-<kind>) so both the sidebar and the chat
+     * page render consistent bubbles. Assistant lines get the safe markdown
+     * renderer (appendMarkdown); every other kind stays plain text.
      * @param {HTMLElement} logEl - Chat log container
      * @param {string} kind - 'user' | 'assistant' | 'tool' | 'status' | 'error'
      * @param {string} text - Line text
@@ -1143,16 +1355,11 @@ class AIChat {
         }
         const line = document.createElement('div');
         line.className = `ai-chat-line ai-chat-${kind}`;
-        line.style.cssText = 'padding: 6px 10px; border-radius: 6px; margin: 4px 0; word-break: break-word; font-size: 0.9em;';
-        const colors = {
-            user: 'background: var(--bg-tertiary); color: var(--text-primary);',
-            assistant: 'background: var(--card-bg); color: var(--text-primary); border: 1px solid var(--border-color);',
-            tool: 'color: var(--text-secondary); font-family: monospace; font-size: 0.8em;',
-            status: 'color: var(--text-secondary); font-style: italic;',
-            error: 'color: var(--accent-red);'
-        };
-        line.style.cssText += colors[kind] || colors.status;
-        line.textContent = String(text);
+        if (kind === 'assistant' && typeof document !== 'undefined') {
+            AIChat.appendMarkdown(line, String(text), document);
+        } else {
+            line.textContent = String(text);
+        }
         logEl.appendChild(line);
         logEl.scrollTop = logEl.scrollHeight;
         return line;

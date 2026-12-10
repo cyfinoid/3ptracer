@@ -8,19 +8,23 @@
 // For local development, use: python3 -m http.server 8000
 // Then open: http://localhost:8000
 
-const CACHE_NAME = '3pt-cache-v1.2.8';
+const CACHE_NAME = '3pt-cache-v1.3.5';
 // NOTE: js/vendor/web-llm.esm.js is intentionally NOT precached here - it is
 // lazy-loaded (dynamic import) only when the user opts into the downloadable
 // on-device model (Issue #15). Runtime fetches are still cached by cacheFirst.
+// The transformers.js runtime + WebGPU model weights (chat page) are fetched
+// from CDNs and are bypassed entirely below (AI_MODEL_HOSTS).
 const STATIC_ASSETS = [
     '/',
     '/index.html',
+    '/chat.html',
     '/about.html',
     '/css/style.css',
     '/js/common.js',
     '/js/logger.js',
     '/js/storage-manager.js',
     '/js/app.js',
+    '/js/chat-app.js',
     '/js/dns-analyzer.js',
     '/js/service-detection-engine.js',
     '/js/data-processor.js',
@@ -44,6 +48,7 @@ const AI_MODEL_HOSTS = [
     'raw.githubusercontent.com',
     'cdn.jsdelivr.net',
     'esm.run',
+    'esm.sh',
     'pypi.mlc.ai',
     'storage.googleapis.com'
 ];
@@ -63,7 +68,19 @@ self.addEventListener('install', (event) => {
         caches.open(CACHE_NAME)
             .then((cache) => {
                 console.log('[SW] Caching static assets');
-                return cache.addAll(STATIC_ASSETS);
+                // Each generation revalidates every asset with the server
+                // (no-cache): addAll's default fetch could silently reuse a
+                // heuristic-cached OLD file and precache staleness into the
+                // new generation - the exact stale-dns-analyzer incident the
+                // chat page hit after a version bump. Any failure fails the
+                // install, so a broken/partial generation never activates.
+                return Promise.all(STATIC_ASSETS.map(async (url) => {
+                    const response = await fetch(url, { cache: 'no-cache' });
+                    if (!response.ok) {
+                        throw new Error(`Precache failed for ${url}: HTTP ${response.status}`);
+                    }
+                    await cache.put(url, response);
+                }));
             })
             .then(() => {
                 console.log('[SW] Static assets cached');
@@ -148,8 +165,9 @@ self.addEventListener('fetch', (event) => {
 });
 
 // Network-first for page navigations: fresh HTML online, precached shell
-// offline. The cached copy is normalized to '/index.html' so offline
-// navigation with any query string still finds it.
+// offline. Each navigation's HTML is cached under its own path (index.html,
+// chat.html, about.html) so any page works offline; the cached copy of a
+// path is overwritten on the next successful online visit.
 async function networkFirstNavigate(request) {
     try {
         console.log('[SW] navigate: fetching fresh HTML from network');
@@ -160,17 +178,22 @@ async function networkFirstNavigate(request) {
         bustUrl.searchParams.set('swNav', String(Date.now()));
         const networkResponse = await fetch(bustUrl.toString(), { cache: 'no-store' });
         console.log('[SW] navigate: network responded', networkResponse.status);
-        if (networkResponse.ok) {
+        const path = new URL(request.url).pathname;
+        if (networkResponse.ok && STATIC_ASSETS.includes(path)) {
             const cache = await caches.open(CACHE_NAME);
-            cache.put('/index.html', networkResponse.clone());
+            cache.put(path, networkResponse.clone());
         }
         return networkResponse;
     } catch (error) {
         console.warn('[SW] navigate network fetch threw:', error && error.message);
-        const shell = await caches.match('/index.html', { ignoreSearch: true });
-        if (shell) {
+        const path = new URL(request.url).pathname;
+        const shell = STATIC_ASSETS.includes(path)
+            ? await caches.match(path, { ignoreSearch: true })
+            : null;
+        const fallback = shell || await caches.match('/index.html', { ignoreSearch: true });
+        if (fallback) {
             console.log('[SW] navigate: serving precached shell offline');
-            return shell;
+            return fallback;
         }
         console.error('[SW] Offline navigation failed:', error);
         return new Response('Offline', { status: 503, statusText: 'Service Unavailable' });
@@ -190,7 +213,11 @@ async function cacheFirst(request) {
     }
 
     try {
-        const networkResponse = await fetch(request);
+        // cache:'no-cache' revalidates with the server (304 where unchanged)
+        // instead of trusting the browser's HTTP cache - a plain fetch() could
+        // return a heuristic-cached OLD version of a file whose ?v= query had
+        // already been bumped (same failure networkFirstNavigate hit before).
+        const networkResponse = await fetch(request, { cache: 'no-cache' });
         if (networkResponse.ok) {
             const cache = await caches.open(CACHE_NAME);
             cache.put(request, networkResponse.clone());

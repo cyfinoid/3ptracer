@@ -65,8 +65,9 @@ jobs:
           
           # Core HTML files
           cp index.html _site/
+          cp chat.html _site/
           cp about.html _site/
-          echo "✅ Copied 2 HTML files"
+          echo "✅ Copied 3 HTML files"
           
           # CSS file
           cp css/style.css _site/css/
@@ -77,6 +78,7 @@ jobs:
           cp js/logger.js _site/js/
           cp js/storage-manager.js _site/js/
           cp js/app.js _site/js/
+          cp js/chat-app.js _site/js/
           cp js/dns-analyzer.js _site/js/
           cp js/service-detection-engine.js _site/js/
           cp js/data-processor.js _site/js/
@@ -89,7 +91,7 @@ jobs:
           cp js/theme-toggle.js _site/js/
           mkdir -p _site/js/vendor
           cp js/vendor/web-llm.esm.js _site/js/vendor/
-          echo "✅ Copied 14 JavaScript files (+1 lazy-loaded vendor bundle)"
+          echo "✅ Copied 15 JavaScript files (+1 lazy-loaded vendor bundle)"
           
           # PWA files (L3)
           cp manifest.json _site/
@@ -120,12 +122,14 @@ jobs:
           
           required_files=(
             "index.html"
+            "chat.html"
             "about.html"
             "css/style.css"
             "js/common.js"
             "js/logger.js"
             "js/storage-manager.js"
             "js/app.js"
+            "js/chat-app.js"
             "js/dns-analyzer.js"
             "js/service-detection-engine.js"
             "js/data-processor.js"
@@ -199,5 +203,5 @@ jobs:
           echo "### 📊 Deployment Details" >> $GITHUB_STEP_SUMMARY
           echo "- Commit: \`${{ github.sha }}\`" >> $GITHUB_STEP_SUMMARY
           echo "- Trigger: ${{ github.event_name }}" >> $GITHUB_STEP_SUMMARY
-          echo "- Files deployed: 19 (2 HTML, 1 CSS, 12 JS, 2 PWA, 2 metadata)" >> $GITHUB_STEP_SUMMARY
+          echo "- Files deployed: 24 (3 HTML, 1 CSS, 15 JS + 1 vendor bundle, 2 PWA, 2 metadata)" >> $GITHUB_STEP_SUMMARY
 

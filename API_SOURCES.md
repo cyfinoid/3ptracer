@@ -711,13 +711,22 @@ dig A example.com.black.uribl.com
 
 ## On-Device AI (Issues #15/#18) - no external API calls
 
-- **Engines:** Chrome built-in AI (Summarizer API / Prompt API, on-device Gemini Nano) with a WebLLM (WebGPU/WASM) fallback for other browsers.
+- **Engines:** Chrome built-in AI (Summarizer API / Prompt API, on-device Gemini Nano) with two portable fallbacks: WebLLM (MLC/WebGPU) and — new on the chat page — transformers.js (onnxruntime-web/WebGPU). **Marked experimental (still under development).**
 - **Data flow:** ALL inference runs in the browser. Analysis data is never sent to any AI provider. No API keys.
 - **External fetches (user-initiated, one-time):**
   - Chrome built-in AI: Chrome itself downloads Gemini Nano to the browser profile (browser-managed, outside this app's code). Hardware-gated by Chrome; `availability()` may legitimately return `unavailable`.
   - WebLLM path: the runtime bundle is vendored at `js/vendor/web-llm.esm.js` (lazy-loaded only on user click); model weights (default SmolLM2-360M-Instruct, ~210 MB) are fetched once from `huggingface.co` / `cdn.jsdelivr.net` and stored in the site's origin cache. Hosts are excluded from the service worker cache (`sw.js` AI_MODEL_HOSTS).
-- **Privacy note:** both paths are opt-in, button-driven, and documented in `about.html` (Privacy & Security section).
-- **Integration date:** 2026-12-03
+  - transformers.js path (chat page, experimental): the runtime is loaded from `cdn.jsdelivr.net` (pinned `@huggingface/transformers@4.3.2`, sources: jsdelivr `+esm` → `esm.sh` → raw `dist/transformers.web.js`, `ACAO: *` verified on jsdelivr 2026-12-10); its WebGPU wasm binaries also come from jsdelivr (bundled by the runtime itself, same AI_MODEL_HOSTS bypass). No vendored copy on purpose: the runtime always fetches wasm from the CDN, so vendoring only the JS would not remove the network dependency.
+- **Chat page model catalog (verified via HF API 2026-12-10):**
+  | Model (UI) | Hugging Face repo | dtype | Download | Why this repo |
+  |---|---|---|---|---|
+  | MiniCPM5 1B (default) | `Mike0021/MiniCPM5-1B-ONNX-Web` | `q4` | ~0.9 GB | Community transformers.js build (`onnx/model_q4.onnx`, `transformers.js_config: dtype q4`); `model_type: llama` so no custom class is needed. The official `openbmb/MiniCPM5-1B` has no browser build; `mlc-ai` ships only MiniCPM5-2B (no 1B). Community build - 61 downloads, no validation report - hence the experimental marking. |
+  | Spark-X2.6 1.7B | `mohdmahmodi/Spark-X2.6-1.7B-ONNX-WebGPU` | `q4f16` (falls back `q4` without `shader-f16`) | ~1.2 GB | Validated ONNX/WebGPU build (GSM8K 72.7% = official INT4; BFCL 52.5%); repo README documents transformers.js 4.3 usage directly. KV-cache grows per step under transformers.js (slower at very long contexts - irrelevant for the capped digest/agent loop). |
+  | SmolLM2 360M (sub-500M) | `HuggingFaceTB/SmolLM2-360M-Instruct` (official `onnx/` folder on main) | `q4f16` (falls back `q4`) | ~270 MB | Official transformers.js-ecosystem build from HuggingFaceTB. |
+  - Rejected for the catalog: `XHToken/Spark-X2.6-1.7B` (upstream safetensors, no ONNX/MLC browser build), `openbmb/MiniCPM5-1B` (no browser build), `mlc-ai/MiniCPM5-2B` (WebLLM-only runtime, kept out of the chat page to avoid shipping two portable runtimes' catalogs), `Reza2kn/MiniCPM5-1B-ONNX-Web` (fp32, ~2 GB, exported without KV cache).
+- **Model cache detection:** transformers.js keeps weights in the Cache API store `transformers-cache` (name verified in the 4.3.2 bundle); `AIAnalyzer.getTJSCachedRepos()` scans cache keys by repo path so the chat page can auto-load an already-downloaded model without a click.
+- **Privacy note:** all three paths are opt-in, button-driven (cached models auto-load silently - no network request happens for a cache hit), and documented in `about.html` (Privacy & Security section).
+- **Integration date:** 2026-12-03 (Chrome/WebLLM) · 2026-12-10 (transformers.js chat page, experimental)
 
 ## Contributing
 

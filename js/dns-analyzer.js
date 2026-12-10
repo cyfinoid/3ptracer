@@ -147,8 +147,11 @@ class DNSAnalyzer {
         // Current domain being analyzed
         this.currentDomain = null;
         
-        // Service detection engine
-        this.serviceDetector = new ServiceDetectionEngine();
+        // Service detection engine. Only present on pages that load
+        // service-detection-engine.js (index.html's scan flow); the chat page
+        // instantiates DNSAnalyzer solely for budgeted DoH lookups and must
+        // not throw here (chat.html does not load the detection engine).
+        this.serviceDetector = typeof ServiceDetectionEngine !== 'undefined' ? new ServiceDetectionEngine() : null;
     }
 
     // Reset all statistics and internal state

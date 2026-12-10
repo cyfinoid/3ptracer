@@ -526,6 +526,13 @@ function exportBatchResults() {
 // This is fine - PWA features are optional enhancements.
 // Core functionality works without service worker.
 
+function promptForServiceWorkerUpdate(worker) {
+    if (confirm('New version available! Reload to update?')) {
+        worker.postMessage('skipWaiting');
+        window.location.reload();
+    }
+}
+
 function registerServiceWorker() {
     // Skip registration for file:// protocol
     if (window.location.protocol === 'file:') {
@@ -537,17 +544,21 @@ function registerServiceWorker() {
         navigator.serviceWorker.register('/sw.js')
             .then(registration => {
                 if (window.logger) window.logger.debug(`Service Worker registered: ${registration.scope}`);
-                
+
+                // A newer generation may already be WAITING from a previous
+                // page load - updatefound never fires for it, so it must be
+                // picked up here or it never activates.
+                if (registration.waiting && navigator.serviceWorker.controller) {
+                    promptForServiceWorkerUpdate(registration.waiting);
+                }
+
                 // Check for updates
                 registration.addEventListener('updatefound', () => {
                     const newWorker = registration.installing;
                     newWorker.addEventListener('statechange', () => {
                         if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
                             // New content available, show update prompt
-                            if (confirm('New version available! Reload to update?')) {
-                                newWorker.postMessage('skipWaiting');
-                                window.location.reload();
-                            }
+                            promptForServiceWorkerUpdate(newWorker);
                         }
                     });
                 });

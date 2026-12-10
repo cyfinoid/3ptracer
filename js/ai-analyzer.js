@@ -18,14 +18,32 @@ class AIAnalyzer {
         this.webllmEngine = null;
         this.webllmModelId = null;
 
+        // Transformers.js engine (chat.html WebGPU models) - created only
+        // after an explicit model load; see the TJS section below.
+        this.tjsEngine = null;
+        this.tjsModelId = null;
+
         // Injectable for tests (defaults to dynamic import of the vendored bundle)
         this.webllmLoader = options.webllmLoader || null;
         // Injectable runtime source list + importer for the CDN fallback chain
         this.runtimeUrls = options.runtimeUrls || null;
         this.runtimeImport = options.runtimeImport || null;
+        // Transformers.js injectables (runtime loader/importer) + Cache API
+        // factory so model-cache checks run in Node tests without a browser.
+        this.tjsLoader = options.tjsLoader || null;
+        this.tjsRuntimeUrls = options.tjsRuntimeUrls || null;
+        this.tjsRuntimeImport = options.tjsRuntimeImport || null;
+        this.cacheFactory = options.cacheFactory !== undefined
+            ? options.cacheFactory
+            : (typeof caches !== 'undefined' ? caches : null);
 
         // Injectable DNS analyzer (used by chat tools; set by analysis-controller)
         this.dnsAnalyzer = options.dnsAnalyzer || null;
+
+        // Chrome Prompt API stall watchdog window (see promptChrome). 0 disables.
+        this.chromeStallTimeoutMs = options.chromeStallTimeoutMs !== undefined
+            ? options.chromeStallTimeoutMs
+            : AIAnalyzer.CHROME_STALL_TIMEOUT_MS;
 
         // Last completed analysis context (set via setContext)
         this.context = null;
@@ -418,44 +436,116 @@ class AIAnalyzer {
      * Prompt the Chrome Prompt API (streaming). A session is created lazily;
      * when a different system prompt is requested than the live session has,
      * the session is recreated so the new system prompt takes effect.
+     *
+     * Every pending await (session create, prompt, stream chunk) is wrapped in
+     * a stall watchdog: Chrome can hang INDEFINITELY here with no exception -
+     * observed live when the built-in model is present but session creation
+     * deadlocks after "Downloading model... 100%" (stale session lock / model
+     * needs a relaunch). On a stall the session is destroyed, one automatic
+     * retry is made, and only a second stall surfaces an actionable error.
      * @param {string} text - User prompt text
-     * @param {Function} onChunk - Receives cumulative text
-     * @param {Object} options - Optional { responseConstraint, systemPrompt }
+     * @param {Function} onChunk - Receives cumulative text and download progress
+     * @param {Object} options - Optional { responseConstraint, systemPrompt, stallTimeoutMs }
      */
     async promptChrome(text, onChunk = () => {}, options = {}) {
         const systemPrompt = options.systemPrompt !== undefined ? options.systemPrompt : null;
-        if (!this.promptSession || this.promptSessionSystemPrompt !== systemPrompt) {
-            if (this.promptSession && typeof this.promptSession.destroy === 'function') {
-                this.promptSession.destroy();
-            }
-            const promptAPI = this.getPromptAPI();
-            this.promptSession = await promptAPI.create({
-                initialPrompts: systemPrompt
-                    ? [{ role: 'system', content: systemPrompt }]
-                    : [],
-                monitor(m) {
-                    m.addEventListener('downloadprogress', (e) => {
-                        onChunk(`Downloading model... ${Math.round(e.loaded * 100)}%`);
+        const stallTimeoutMs = options.stallTimeoutMs !== undefined
+            ? options.stallTimeoutMs
+            : this.chromeStallTimeoutMs;
+
+        for (let attempt = 0; attempt < 2; attempt++) {
+            const activity = { last: Date.now() };
+            const touch = () => { activity.last = Date.now(); };
+            const abortController = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+            try {
+                if (!this.promptSession || this.promptSessionSystemPrompt !== systemPrompt) {
+                    if (this.promptSession && typeof this.promptSession.destroy === 'function') {
+                        this.promptSession.destroy();
+                    }
+                    const promptAPI = this.getPromptAPI();
+                    const createPromise = promptAPI.create({
+                        initialPrompts: systemPrompt
+                            ? [{ role: 'system', content: systemPrompt }]
+                            : [],
+                        signal: abortController ? abortController.signal : undefined,
+                        monitor(m) {
+                            m.addEventListener('downloadprogress', (e) => {
+                                touch();
+                                onChunk(`Downloading model... ${Math.round(e.loaded * 100)}%`);
+                            });
+                        }
                     });
+                    this.promptSession = await this.raceStall(createPromise, stallTimeoutMs, activity, abortController);
+                    this.promptSessionSystemPrompt = systemPrompt;
+                    touch();
                 }
-            });
-            this.promptSessionSystemPrompt = systemPrompt;
-        }
 
-        if (options.responseConstraint) {
-            // Structured output - non-streaming path
-            return await this.promptSession.prompt(text, {
-                responseConstraint: options.responseConstraint
-            });
-        }
+                if (options.responseConstraint) {
+                    // Structured output - non-streaming path
+                    const result = await this.raceStall(
+                        this.promptSession.prompt(text, {
+                            responseConstraint: options.responseConstraint
+                        }),
+                        stallTimeoutMs, activity, abortController
+                    );
+                    touch();
+                    return result;
+                }
 
-        let full = '';
-        const stream = this.promptSession.promptStreaming(text);
-        for await (const chunk of stream) {
-            full = chunk; // promptStreaming yields cumulative text
-            onChunk(full);
+                let full = '';
+                const stream = this.promptSession.promptStreaming(text);
+                const iterator = stream[Symbol.asyncIterator]();
+                // Manual iteration so every next() is stall-watched; the
+                // promise-based race cannot wrap a for/await loop directly.
+                while (true) {
+                    const next = await this.raceStall(iterator.next(), stallTimeoutMs, activity, abortController);
+                    if (next.done) break;
+                    touch();
+                    full = next.value; // promptStreaming yields cumulative text
+                    onChunk(full);
+                }
+                return full;
+            } catch (error) {
+                if (error && error.code === 'CHROME_MODEL_STALLED' && attempt === 0) {
+                    // First stall: destroy the (possibly deadlocked) session and
+                    // retry once with a fresh one - the lock clears sometimes.
+                    if (window.logger) window.logger.debug('Chrome model stalled, retrying once with a fresh session:', error);
+                    this.resetPromptSession();
+                    continue;
+                }
+                throw error;
+            }
         }
-        return full;
+    }
+
+    /**
+     * Reject with CHROME_MODEL_STALLED when the wrapped promise neither
+     * resolves nor shows activity (download progress / chunks) within
+     * stallTimeoutMs. The underlying promise is NOT cancellable in general -
+     * the abort signal is passed to create() where supported; rejection here
+     * just stops OUR await. The watchdog polls instead of a fixed timer so
+     * active downloads are never mistaken for stalls.
+     * @private
+     */
+    raceStall(promise, stallTimeoutMs, activity, abortController) {
+        if (!(stallTimeoutMs > 0)) return promise;
+        let pollTimer = null;
+        const stall = new Promise((_, reject) => {
+            pollTimer = setInterval(() => {
+                if (Date.now() - activity.last <= stallTimeoutMs) return;
+                clearInterval(pollTimer);
+                const error = new Error(AIAnalyzer.chromeStallMessage(stallTimeoutMs));
+                error.code = 'CHROME_MODEL_STALLED';
+                if (abortController) {
+                    try { abortController.abort(); } catch (e) { /* best effort */ }
+                }
+                reject(error);
+            }, Math.min(2000, Math.max(50, Math.round(stallTimeoutMs / 4))));
+        });
+        return Promise.race([
+            promise.finally(() => { if (pollTimer) clearInterval(pollTimer); }),
+            stall
+        ]);
     }
 
     /**
@@ -608,6 +698,264 @@ class AIAnalyzer {
      */
     hasWebLLMEngine() {
         return !!this.webllmEngine;
+    }
+
+    // ==========================================
+    // Transformers.js engine (chat.html WebGPU models)
+    // ==========================================
+    // The chat page's model catalog (Spark-X2.6 1.7B, MiniCPM5 1B, SmolLM2
+    // 360M) is published as ONNX/WebGPU weights for transformers.js
+    // (onnxruntime-web); no MLC builds exist for them, so WebLLM cannot load
+    // them. Same privacy posture as the WebLLM engine: weights are fetched
+    // once on an explicit user action, cached by the browser's Cache API,
+    // and inference runs entirely on-device.
+
+    // Transformers.js runtime sources, tried in order (pinned version - the
+    // model builds are validated against this line; see API_SOURCES.md).
+    // No vendored copy: the runtime always fetches its WebGPU wasm binaries
+    // from the CDN anyway, so vendoring the JS alone would not remove the
+    // network dependency.
+    static get TJS_RUNTIME_SOURCES() {
+        return [
+            'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/+esm',
+            'https://esm.sh/@huggingface/transformers@4.3.2',
+            'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.web.js'
+        ];
+    }
+
+    /** Cache API store transformers.js keeps model weights in (v3/v4). */
+    static get TJS_CACHE_NAME() {
+        return 'transformers-cache';
+    }
+
+    /**
+     * No-progress window after which a Chrome Prompt API await is declared
+     * stalled. Ongoing downloads/streaming constantly reset the window, so
+     * only a genuinely dead call trips it.
+     */
+    static get CHROME_STALL_TIMEOUT_MS() {
+        return 45000;
+    }
+
+    /**
+     * Actionable guidance for a stalled built-in model (deadlocked session
+     * create/prompt with no exception - observed after "Downloading model
+     * ... 100%" when the model needs a browser relaunch or another tab holds
+     * the session lock).
+     * @param {number} stallTimeoutMs
+     * @returns {string}
+     */
+    static chromeStallMessage(stallTimeoutMs) {
+        return 'Chrome\'s built-in model stalled (no progress for ' + Math.round(stallTimeoutMs / 1000) + 's; one automatic retry already failed). ' +
+            'Fix: close other tabs using it, check chrome://on-device-internals, or relaunch Chrome - ' +
+            'or load one of the WebGPU models below instead.';
+    }
+
+    /**
+     * Import the Transformers.js runtime (first available source wins).
+     * Injectable in tests via the `tjsLoader` constructor option.
+     * @returns {Promise<Object>} The transformers module namespace
+     */
+    async loadTJSRuntime() {
+        if (this.tjsLoader) {
+            return await this.tjsLoader();
+        }
+        return await this.importRuntimeFirstAvailable(
+            this.tjsRuntimeUrls || AIAnalyzer.TJS_RUNTIME_SOURCES,
+            this.tjsRuntimeImport
+        );
+    }
+
+    /**
+     * Load a transformers.js text-generation pipeline for the requested repo.
+     * Downloads weights on first use (explicit user action) and keeps them in
+     * the browser's Cache API store for later visits.
+     * @param {Object} options - { repoId, dtype, device, onProgress({status, progress}) }
+     * @returns {Promise<{modelId: string, dtype: string}>}
+     */
+    async loadTransformersJS(options = {}) {
+        const repoId = String(options.repoId || '');
+        if (!repoId) {
+            const error = new Error('No model repository specified.');
+            error.code = 'MODEL_NOT_SPECIFIED';
+            throw error;
+        }
+        const dtype = options.dtype || 'q4';
+        const device = options.device || 'webgpu';
+        const onProgress = typeof options.onProgress === 'function' ? options.onProgress : () => {};
+
+        if (this.tjsEngine && this.tjsModelId === repoId) {
+            return { modelId: this.tjsModelId, dtype: dtype, cached: true };
+        }
+
+        if (!navigator.gpu) {
+            const error = new Error('WebGPU is not available in this browser.');
+            error.code = 'NO_WEBGPU';
+            throw error;
+        }
+
+        onProgress({ status: 'Loading Transformers.js runtime...', progress: null });
+        const tjs = await this.loadTJSRuntime();
+
+        onProgress({ status: `Initializing ${repoId} (downloads on first use)...`, progress: null });
+        const generator = await tjs.pipeline('text-generation', repoId, {
+            device: device,
+            dtype: dtype,
+            progress_callback: (info) => {
+                // transformers.js emits {status: initiate|download|progress|done,
+                // file, loaded, total, progress}; surface a compact line.
+                if (!info) return;
+                if (info.status === 'progress' && typeof info.total === 'number' && info.total > 0) {
+                    const pct = Math.round(((info.loaded || 0) / info.total) * 100);
+                    const file = String(info.file || '').split('/').pop() || 'model';
+                    onProgress({ status: `Downloading ${file}... ${pct}%`, progress: pct });
+                } else if (info.status === 'done' && info.file) {
+                    onProgress({ status: `Downloaded ${String(info.file).split('/').pop()}`, progress: null });
+                }
+            }
+        });
+        // Switching models: only one pipeline can occupy the GPU at a time.
+        // Explicitly free the previous session's resources; the new model's
+        // weights (and all other cached models) stay in the browser cache.
+        const previous = this.tjsEngine;
+        if (previous && typeof previous.generator?.dispose === 'function') {
+            try {
+                await previous.generator.dispose();
+            } catch (error) {
+                if (window.logger) window.logger.debug('Previous model dispose skipped:', error);
+            }
+        }
+        this.tjsEngine = { generator: generator, repoId: repoId, dtype: dtype };
+        this.tjsModelId = repoId;
+        return { modelId: this.tjsModelId, dtype: dtype, cached: false };
+    }
+
+    /**
+     * Run a multi-message chat through the loaded transformers.js pipeline
+     * (non-streaming; used by the chat agent loop where each iteration is a
+     * full transcript). Greedy decoding: the agent loop needs stable JSON.
+     * @param {Array<{role: string, content: string}>} messages - Full transcript
+     * @param {Function} onChunk - Receives the complete text once (kept for
+     *   interface parity with chatWebLLM)
+     * @returns {Promise<string>} Assistant response text
+     */
+    async chatTJS(messages, onChunk = () => {}) {
+        if (!this.tjsEngine) {
+            const error = new Error('The on-device model has not been loaded yet.');
+            error.code = 'MODEL_NOT_LOADED';
+            throw error;
+        }
+        const output = await this.tjsEngine.generator(messages, {
+            do_sample: false,
+            max_new_tokens: 512
+        });
+        const generated = output?.[0]?.generated_text;
+        // pipeline returns the full transcript ending with the assistant turn
+        const last = Array.isArray(generated) ? generated[generated.length - 1] : generated;
+        const text = (last && typeof last === 'object') ? String(last.content || '') : String(last || '');
+        onChunk(text);
+        return text;
+    }
+
+    /** Whether a transformers.js model is already loaded in this session. */
+    hasTJSEngine() {
+        return !!this.tjsEngine;
+    }
+
+    /**
+     * Open the transformers.js Cache API store (null when unavailable, e.g.
+     * insecure contexts or tests without a cacheFactory).
+     * @private
+     */
+    async getTJSCache() {
+        if (!this.cacheFactory || typeof this.cacheFactory.open !== 'function') return null;
+        try {
+            return await this.cacheFactory.open(AIAnalyzer.TJS_CACHE_NAME);
+        } catch (error) {
+            if (window.logger) window.logger.debug('TJS cache open failed:', error);
+            return null;
+        }
+    }
+
+    /**
+     * Check which of the given model repositories already have weights in the
+     * browser cache (transformers.js Cache API store). Read-only.
+     * @param {string[]} repoIds
+     * @returns {Promise<Object<string, boolean>>} repoId -> cached
+     */
+    async getTJSCachedRepos(repoIds) {
+        const out = {};
+        for (const repoId of repoIds) out[repoId] = false;
+        const cache = await this.getTJSCache();
+        if (!cache) return out;
+        let keys = [];
+        try {
+            keys = await cache.keys();
+        } catch (error) {
+            if (window.logger) window.logger.debug('TJS cache scan failed:', error);
+            return out;
+        }
+        const urls = keys.map(k => String(k && k.url ? k.url : k));
+        for (const repoId of repoIds) {
+            // transformers.js keys cached entries by the resolved file URL
+            // (https://huggingface.co/<repo>/resolve/main/<file>)
+            out[repoId] = urls.some(url => url.includes(`/${repoId}/`));
+        }
+        return out;
+    }
+
+    /**
+     * Delete the cached weight files of one model repo (user-initiated).
+     * @param {string} repoId
+     * @returns {Promise<{deleted: boolean, files: number}>}
+     */
+    async deleteTJSModel(repoId) {
+        const cache = await this.getTJSCache();
+        if (!cache) return { deleted: false, files: 0 };
+        let keys = [];
+        try {
+            keys = await cache.keys();
+        } catch (error) {
+            return { deleted: false, files: 0 };
+        }
+        let files = 0;
+        for (const request of keys) {
+            const url = String(request && request.url ? request.url : request);
+            if (url.includes(`/${repoId}/`)) {
+                if (await cache.delete(request)) files++;
+            }
+        }
+        return { deleted: files > 0, files: files };
+    }
+
+    /**
+     * Create (or reuse) the Chrome Prompt API session, showing one-time model
+     * download progress. Used by the chat page's "Chrome built-in model" card
+     * when availability() reports 'downloadable' - the create() call needs a
+     * user gesture, which the card's button provides.
+     * @param {Function} onChunk - Receives cumulative status text
+     * @returns {Promise<boolean>} true when the session is ready afterwards
+     */
+    async warmChromePrompt(onChunk = () => {}) {
+        if (this.promptSession && this.promptSessionSystemPrompt === null) {
+            return true;
+        }
+        this.resetPromptSession();
+        const promptAPI = this.getPromptAPI();
+        if (!promptAPI) return false;
+        // The session is stored so the reuse guard above works and the first
+        // chat question does not build a second session; promptChrome()
+        // replaces it (with its own system prompt) on the next ask.
+        this.promptSession = await promptAPI.create({
+            initialPrompts: [],
+            monitor(m) {
+                m.addEventListener('downloadprogress', (e) => {
+                    onChunk(`Downloading Chrome's built-in model... ${Math.round(e.loaded * 100)}%`);
+                });
+            }
+        });
+        this.promptSessionSystemPrompt = null;
+        return true;
     }
 
     // ==========================================
