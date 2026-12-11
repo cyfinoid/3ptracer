@@ -1663,6 +1663,26 @@ class UIRenderer {
         return html;
     }
 
+    // Format a date as 'Sep 2014' for continuity summaries
+    formatMonthYear(dateInput) {
+        const d = new Date(dateInput);
+        if (isNaN(d.getTime())) return 'unknown';
+        return d.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+    }
+
+    // ' - Continuous use since Sep 2014' / ' - Current streak since Jun 2023 · 1 usage gap' / ''
+    formatWildcardContinuitySummary(continuity) {
+        if (!continuity || !continuity.hasDates || !continuity.activeNow) return '';
+        const since = continuity.continuous ? continuity.since : continuity.currentStreakSince;
+        if (!since) return '';
+        let text = this.formatMonthYear(since);
+        text = continuity.continuous ? `Continuous use since ${text}` : `Current streak since ${text}`;
+        if (!continuity.continuous && continuity.gaps && continuity.gaps.length > 0) {
+            text += ` · ${continuity.gaps.length} usage gap${continuity.gaps.length > 1 ? 's' : ''}`;
+        }
+        return ` — ${text}`;
+    }
+
     // Format details object for display
     formatDetails(details) {
         if (!details) return '';
@@ -1676,46 +1696,95 @@ class UIRenderer {
         if (typeof details === 'object') {
             // Handle wildcard certificate details with certificates array
             if (details.certificateCount !== undefined && details.certificates && Array.isArray(details.certificates)) {
-                let formatted = `${details.certificateCount} certificate${details.certificateCount !== 1 ? 's' : ''} found`;
-                
-                // Show first few certificates as examples
+                const isNewSchema = details.activeCertificateCount !== undefined;
+                let formatted = '';
+
+                if (isNewSchema) {
+                    // New schema: certificateCount = currently valid certificates
+                    const summaryParts = [`${details.activeCertificateCount} certificate${details.activeCertificateCount !== 1 ? 's' : ''} valid now`];
+                    if (details.expiredCertificateCount > 0) {
+                        summaryParts.push(`${details.expiredCertificateCount} expired`);
+                    }
+                    if (details.unknownCertificateCount > 0) {
+                        summaryParts.push(`${details.unknownCertificateCount} unknown validity`);
+                    }
+                    if (details.rawObservationCount) {
+                        summaryParts.push(`${details.rawObservationCount} CT log observations`);
+                    }
+                    formatted = summaryParts.join(' · ');
+
+                    // Continuity summary (single-pattern findings only; per-pattern detail stays in the JSON)
+                    if (details.patterns && details.patterns.length === 1 && details.patternDetails && details.patternDetails[0]) {
+                        formatted += this.formatWildcardContinuitySummary(details.patternDetails[0].continuity);
+                    }
+                } else {
+                    // Legacy schema (stored older analyses): certificateCount = total entries
+                    formatted = `${details.certificateCount} certificate${details.certificateCount !== 1 ? 's' : ''} found`;
+                }
+
+                // Show first few certificates as examples (active-first ordering in new schema)
                 if (details.certificates.length > 0) {
                     const maxShow = 5;
                     const certsToShow = details.certificates.slice(0, maxShow);
                     formatted += '<ul style="margin: 8px 0; padding-left: 20px; color: var(--text-secondary); font-size: 0.9em;">';
-                    
+
                     certsToShow.forEach(cert => {
                         const domain = window.CommonUtils.escapeHtml(cert.domain || 'Unknown');
                         const issuer = window.CommonUtils.escapeHtml(cert.issuer || 'Unknown');
                         formatted += `<li><strong>${domain}</strong> - Issuer: ${issuer}`;
                         if (cert.validTo) {
                             const expiryDate = new Date(cert.validTo).toLocaleDateString();
-                            formatted += ` (Expires: ${expiryDate})`;
+                            if (cert.status === 'active') {
+                                const daysPart = typeof cert.daysRemaining === 'number' ? `, ${cert.daysRemaining} day${cert.daysRemaining !== 1 ? 's' : ''} left` : '';
+                                formatted += ` (Expires: ${expiryDate}${daysPart})`;
+                            } else if (cert.status === 'expired') {
+                                formatted += ` (Expired: ${expiryDate})`;
+                            } else {
+                                formatted += ` (Expires: ${expiryDate})`;
+                            }
                         }
                         formatted += '</li>';
                     });
-                    
+
                     formatted += '</ul>';
-                    
+
                     if (details.certificates.length > maxShow) {
                         formatted += `<em style="color: var(--text-secondary); font-size: 0.85em;">... and ${details.certificates.length - maxShow} more</em>`;
                     }
                 }
-                
+
                 return formatted;
             }
             
             // Handle simple count objects (e.g., certificateCount, topLevelCount, subdomainCount)
             if (details.certificateCount !== undefined) {
                 const counts = [];
-                if (details.certificateCount !== undefined) {
-                    counts.push(`Total: ${details.certificateCount}`);
-                }
-                if (details.topLevelCount !== undefined) {
-                    counts.push(`Top-level: ${details.topLevelCount}`);
-                }
-                if (details.subdomainCount !== undefined) {
-                    counts.push(`Subdomain: ${details.subdomainCount}`);
+                if (details.activeCertificateCount !== undefined) {
+                    // New wildcard data-accuracy schema: certificateCount = currently valid
+                    counts.push(`Valid now: ${details.certificateCount}`);
+                    if (details.expiredCertificateCount > 0) {
+                        counts.push(`Expired: ${details.expiredCertificateCount}`);
+                    }
+                    if (details.unknownCertificateCount > 0) {
+                        counts.push(`Unknown validity: ${details.unknownCertificateCount}`);
+                    }
+                    if (details.rawObservationCount) {
+                        counts.push(`CT observations: ${details.rawObservationCount}`);
+                    }
+                    if (details.patterns && details.patterns.length > 0) {
+                        counts.push(`Patterns: ${details.patterns.map(p => window.CommonUtils.escapeHtml(p)).join(', ')}`);
+                    }
+                } else {
+                    // Legacy schema (stored older analyses)
+                    if (details.certificateCount !== undefined) {
+                        counts.push(`Total: ${details.certificateCount}`);
+                    }
+                    if (details.topLevelCount !== undefined) {
+                        counts.push(`Top-level: ${details.topLevelCount}`);
+                    }
+                    if (details.subdomainCount !== undefined) {
+                        counts.push(`Subdomain: ${details.subdomainCount}`);
+                    }
                 }
                 if (counts.length > 0) {
                     return counts.join(' • ');

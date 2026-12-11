@@ -1015,10 +1015,10 @@ class AnalysisController {
             }
         }
 
-        // Wildcard certificate security analysis
+        // Wildcard certificate security analysis (base domain enables top-level vs subdomain scope detection)
         const wildcardCerts = this.dnsAnalyzer.getWildcardCertificates();
         if (wildcardCerts && wildcardCerts.length > 0) {
-            securityResults.wildcardCertificates = this.serviceDetector.detectWildcardCertificateIssues(wildcardCerts);
+            securityResults.wildcardCertificates = this.serviceDetector.detectWildcardCertificateIssues(wildcardCerts, mainDomainResults?.domain);
             if (window.logger) {
                 window.logger.debugJSON('Wildcard certificate issues:', securityResults.wildcardCertificates);
             }

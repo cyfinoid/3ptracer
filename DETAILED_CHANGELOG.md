@@ -9,6 +9,40 @@ below; drop sections that genuinely don't apply.
 
 ---
 
+## 2026-12-11 — Wildcard certificate findings: patterns + currently-valid certificates instead of raw CT-log entries
+
+**Summary:** `detectWildcardCertificateIssues` (js/service-detection-engine.js) no longer counts raw Certificate Transparency log entries. Findings now dedupe certificates, classify them active/expired/unknown, merge validity windows into usage periods (continuity + gap reporting), and split results into `wildcard_certificate_active` (high/medium), `wildcard_certificate_historical` (low), `wildcard_certificate_data_accuracy` (medium), and the unchanged `wildcard_certificate_long_term` (high). The UI details view (`ui-renderer.js` `formatDetails`) renders the new shape with active/expired/CT-observation summary lines and per-certificate status; legacy stored analyses keep rendering via shape detection.
+
+**Why:** The maintainer reviewing his own domain's report was surprised by "Top-level wildcard certificates detected (293)". Diagnosis on the real export (`mdfiles/3rd-party-analysis-anantshri.info-2026-12-11.json`): all 293 entries were one pattern (`*.anantshri.info`); crt.sh returns one entry per CT-log inclusion so the same certificate appears once per log with distinct IDs (the collector-side dedup keyed on `certificateId` never matched across logs); 289 of 293 were long expired (2014–2019 COMODO/GlobalSign/StartCom era); only 4 certificates were currently valid. Deduplicated: 293 → 191 unique certificates, 4 active. The same inflation showed on cloudsek.com (102 raw → 68 unique → 8 active) and wisser.se raised a medium finding for a cert expired in 2018. Design agreed with the maintainer in-session: headline = patterns with currently-valid certs, expired-only usage becomes low-risk historical, continuity ("continuous use since Sep 2014" / "current streak since Jun 2023 after N gaps") in headline for single-pattern findings and always in details, full deduplicated cert list preserved in details/JSON exports sorted active-first, risk levels unchanged.
+
+**What changed:**
+- `js/service-detection-engine.js` — `detectWildcardCertificateIssues(wildcardCertificates, baseDomain)`: new optional `baseDomain` param; helpers `analyzeWildcardCertPatterns` (dedup + per-pattern classification), `wildcardDateKey` (instant-normalized dedup key: crt.sh naive ISO vs SSLMate Z-suffixed ISO mean the same instant — naive ISO is normalized by appending Z before `Date.parse`), `getWildcardCertStatus` (`active` only when a parseable validity window covers now; missing/unparseable **or not-yet-valid** dates are `unknown`, never active), `analyzeWildcardContinuity` (window merge, ≤1-day adjacency grace, gap list with day counts, current-streak selection; future-dated windows excluded from usage history), `isTopLevelWildcardPattern` (wildcard base compared against the scanned domain; legacy label-count regex as fallback when no base domain), description/fragment builders, `sortWildcardCertDetails` (active first by soonest expiry, then expired newest-first, unknown last — re-applied after concatenating multi-pattern lists). Finding builders: `buildActiveWildcardFinding` / `buildHistoricalWildcardFinding` / `buildDataAccuracyDescription`. Active-vs-historical gating uses per-certificate `activeCount` (provably equivalent to period-based `activeNow` when both dates exist, but also correct when `notBefore` is missing — the collector emits `notBefore: entry.not_before || null`).
+- `js/analysis-controller.js` — call site passes `mainDomainResults?.domain` (set by `dns-analyzer.analyzeMainDomain`) so scope detection is robust for multi-label TLDs (`*.foo.co.uk`).
+- `js/ui-renderer.js` — `formatDetails` wildcard branches: new-schema summary ("4 certificates valid now · 187 expired · 293 CT log observations — Continuous use since Sep 2014"), per-cert `Expires:`/`Expired:` labels with days-remaining for live certs, pattern names HTML-escaped; legacy-schema stored analyses render exactly as before (both branches gated on `details.activeCertificateCount !== undefined`). New helpers `formatMonthYear`, `formatWildcardContinuitySummary`.
+- `dns-discovery.test.cjs` — 9 new `node:test` cases (31 total): cross-source dedupe, missing-`notBefore` active regression, unknown-date handling, not-yet-valid certs, ≤1-day merge vs >1-day gap boundaries, scan-domain scope rule + fallback, data-accuracy pattern counting, multi-pattern ordering, and a real-export regression on the anantshri.info fixture (structural, time-independent assertions).
+- `CHANGELOG.md` / `DETAILED_CHANGELOG.md` — documented.
+
+**Commands:**
+```bash
+# Fixture analysis (why 293 was inflated): python3 analysis of
+# mdfiles/3rd-party-analysis-anantshri.info-2026-12-11.json
+#   -> 293 raw, 191 unique (domain|issuer|validFrom|validTo), 4 active, 1 pattern
+# Environment had no node; downloaded portable node for tests:
+curl -fsSL https://nodejs.org/dist/v22.14.0/node-v22.14.0-linux-arm64.tar.xz -o /tmp/opencode/node.tar.xz
+tar xf /tmp/opencode/node.tar.xz -C /tmp/opencode
+/tmp/opencode/node-v22.14.0-linux-arm64/bin/node --test dns-discovery.test.cjs    # 31/31 pass (x3 runs)
+/tmp/opencode/node-v22.14.0-linux-arm64/bin/node --test chat-app.test.cjs storage-manager.test.cjs  # 53/53 pass
+# Syntax validation (esprima in a venv, ES2020 syntax neutralized):
+/tmp/opencode/jsenv/bin/python -c "import esprima; ..."   # all 3 modified files parse OK
+aidc-scan                                                  # clean (semgrep + gitleaks ok)
+```
+
+**Verification:** All 31 + 53 tests pass; the wildcard suite was run 10 consecutive times with zero failures (the dedup test pins a single shared expiry instant so two `Date.now()` reads cannot straddle a millisecond boundary — a flake the delta review caught and fixed). Tests use dates relative to `Date.now()` so no clock flakiness — the anantshri fixture test asserts time-independent invariants and tolerates the active→historical transition after the last live cert expires 2027-02-26. Real-export expectations confirmed: anantshri.info → "Active top-level wildcard certificate: *.anantshri.info (4 certificates valid now, continuous use since Sep 2014)" (high) + data-accuracy (medium); wisser.se → "Historical subdomain wildcard certificates observed: *.home.wisser.se (Jun 2018 - Sep 2018) - no active wildcard" (low). `aidc-scan` clean. Fresh-eyes subagent review run twice (initial: 2 must-fix items — activeNow/activeCount disagreement and missing tests — both fixed; delta re-review: 1 must-fix, the flaky dedup test, fixed and re-verified).
+
+**Notes:** Risk levels intentionally unchanged to keep severity consistent with past exports. PDF export never listed wildcard findings (pre-existing), so no export-manager change was needed; JSON export serializes the full deduplicated list (293→191 rows, no data lost). `mdfiles/` exports are historical fixtures and were not modified.
+
+---
+
 ## 2026-12-10 — v1.4.0 RELEASE PREP + Experimental AI Chat page (chat.html) with on-device model checks + transformers.js engine
 
 **Release cut:** all [Unreleased] work (AI assistant #15, chat #18, storage persistence, #16/#17 fixes, this session's chat page + CAA/internal-IP fixes + file:// support + mobile polish) consolidated into `## [1.4.0] - 2026-12-10`; assets set to the final `?v=1.4.0`, SW cache `3pt-cache-v1.4.0` (version moved up from the planned v1.2.0 — the 1.2.x/1.3.x series was consumed by internal cache-bust iterations).

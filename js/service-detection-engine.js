@@ -2329,63 +2329,73 @@ class ServiceDetectionEngine {
         return issues;
     }
 
-    // Detect wildcard certificate security implications
-    detectWildcardCertificateIssues(wildcardCertificates) {
+    // Detect wildcard certificate security implications.
+    // Reports certificate patterns and currently-valid certificates instead of raw
+    // CT-log entries: crt.sh/SSLMate return one entry per CT-log inclusion, so raw
+    // counts inflate findings with cross-log duplicates and years of expired
+    // certificates (e.g. 293 observations -> 191 unique certs -> 4 valid now).
+    detectWildcardCertificateIssues(wildcardCertificates, baseDomain = null) {
         const issues = [];
-        
+
         if (!wildcardCertificates || wildcardCertificates.length === 0) {
             return issues;
         }
-        
-        console.log(`🔍 Analyzing ${wildcardCertificates.length} wildcard certificates for security implications...`);
-        
+
+        console.log(`🔍 Analyzing ${wildcardCertificates.length} wildcard certificate observations for security implications...`);
+
         const now = new Date();
         const oneYearInMs = 365 * 24 * 60 * 60 * 1000; // 1 year in milliseconds
-        
-        // Group certificates by risk level and domain scope
-        const topLevelWildcards = wildcardCertificates.filter(cert => 
-            cert.domain.match(/^\*\.[^.]+\.[^.]+$/)
-        );
-        const subdomainWildcards = wildcardCertificates.filter(cert => 
-            cert.domain.includes('*.') && !cert.domain.match(/^\*\.[^.]+\.[^.]+$/)
-        );
-        
+
+        const analysis = this.analyzeWildcardCertPatterns(wildcardCertificates, now);
+
+        // Split patterns by scope: top-level = the wildcard base equals the scanned domain
+        const topLevelPatterns = analysis.patterns.filter(p => this.isTopLevelWildcardPattern(p.domain, baseDomain));
+        const subdomainPatterns = analysis.patterns.filter(p => !this.isTopLevelWildcardPattern(p.domain, baseDomain));
+
         // Check for long-term certificates (1+ year validity, currently active)
-        const longTermCerts = wildcardCertificates.filter(cert => {
+        const longTermCerts = analysis.certificates.filter(cert => {
             if (!cert.notBefore || !cert.notAfter) {
                 return false;
             }
-            
+
             try {
                 const notBefore = new Date(cert.notBefore);
                 const notAfter = new Date(cert.notAfter);
                 const validityPeriod = notAfter.getTime() - notBefore.getTime();
                 const isCurrentlyActive = now >= notBefore && now <= notAfter;
                 const isLongTerm = validityPeriod >= oneYearInMs;
-                
+
                 return isCurrentlyActive && isLongTerm;
             } catch (error) {
                 console.warn(`Failed to parse certificate dates for ${cert.domain}:`, error);
                 return false;
             }
         });
-        
-        // Data accuracy warning - wildcard certs mean we may miss subdomains
-        if (wildcardCertificates.length > 0) {
+
+        // Data accuracy warning - only meaningful while a wildcard pattern is actively in use.
+        // Gated on per-certificate status (a cert with notAfter >= now is provably valid even
+        // when its notBefore is missing and the period-based continuity check cannot run).
+        const activePatterns = analysis.patterns.filter(p => p.activeCount > 0);
+        if (activePatterns.length > 0) {
+            const activeCertCount = activePatterns.reduce((sum, p) => sum + p.activeCount, 0);
             issues.push({
                 type: 'wildcard_certificate_data_accuracy',
                 risk: 'medium',
-                description: `Wildcard certificates detected (${wildcardCertificates.length}) - subdomain discovery data may be incomplete`,
+                description: this.buildDataAccuracyDescription(activePatterns),
                 recommendation: 'Wildcard certificates allow SSL for any subdomain matching the pattern. Subdomains using these certificates may not appear in Certificate Transparency logs, making discovery incomplete. Consider manual subdomain enumeration techniques.',
                 details: {
-                    certificateCount: wildcardCertificates.length,
-                    topLevelCount: topLevelWildcards.length,
-                    subdomainCount: subdomainWildcards.length
+                    certificateCount: activeCertCount,
+                    activeCertificateCount: activeCertCount,
+                    expiredCertificateCount: analysis.expiredCount,
+                    unknownCertificateCount: analysis.unknownCount,
+                    rawObservationCount: analysis.rawObservationCount,
+                    patterns: activePatterns.map(p => p.domain),
+                    patternDetails: activePatterns.map(p => this.wildcardPatternSummary(p))
                 },
                 securityImplication: 'Subdomain discovery may be inaccurate - domains with wildcard certificates can have many more subdomains than what appears in CT logs'
             });
         }
-        
+
         // Long-term certificate security concern
         if (longTermCerts.length > 0) {
             issues.push({
@@ -2400,7 +2410,7 @@ class ServiceDetectionEngine {
                         const notAfter = new Date(cert.notAfter);
                         const validityDays = Math.round((notAfter.getTime() - notBefore.getTime()) / (24 * 60 * 60 * 1000));
                         const daysRemaining = Math.round((notAfter.getTime() - now.getTime()) / (24 * 60 * 60 * 1000));
-                        
+
                         return {
                             domain: cert.domain,
                             issuer: cert.issuer,
@@ -2416,53 +2426,373 @@ class ServiceDetectionEngine {
                 securityImplication: 'Long-term wildcard certificates provide attackers with extended decryption access if compromised. A stolen certificate can be used to decrypt traffic for all matching subdomains for the remaining validity period.'
             });
         }
-        
-        // Create grouped findings for top-level wildcards
-        if (topLevelWildcards.length > 0) {
-            issues.push({
-                type: 'wildcard_certificate',
-                risk: 'high',
-                description: `Top-level wildcard certificates detected (${topLevelWildcards.length}) - allow SSL for any subdomain`,
-                recommendation: 'Consider using specific certificates for individual subdomains to limit attack surface',
-                details: {
-                    certificateCount: topLevelWildcards.length,
-                    certificates: topLevelWildcards.map(cert => ({
-                        domain: cert.domain,
-                        issuer: cert.issuer,
-                        source: cert.source,
-                        validFrom: cert.notBefore,
-                        validTo: cert.notAfter,
-                        certificateId: cert.certificateId
-                    }))
-                },
-                securityImplication: 'Top-level wildcard certificates can be misused if subdomain takeover occurs or if certificate is compromised'
-            });
+
+        // Active wildcard certificates grouped by scope (top-level = high risk, subdomain = medium)
+        const topLevelActive = topLevelPatterns.filter(p => p.activeCount > 0);
+        if (topLevelActive.length > 0) {
+            issues.push(this.buildActiveWildcardFinding(topLevelActive, analysis, 'Top-level', 'high',
+                'allow SSL for any subdomain',
+                'Consider using specific certificates for individual subdomains to limit attack surface',
+                'Top-level wildcard certificates can be misused if subdomain takeover occurs or if certificate is compromised'));
         }
-        
-        // Create grouped findings for subdomain wildcards
-        if (subdomainWildcards.length > 0) {
-            issues.push({
-                type: 'wildcard_certificate',
-                risk: 'medium',
-                description: `Subdomain wildcard certificates detected (${subdomainWildcards.length})`,
-                recommendation: 'Ensure proper subdomain access controls are in place',
-                details: {
-                    certificateCount: subdomainWildcards.length,
-                    certificates: subdomainWildcards.map(cert => ({
-                        domain: cert.domain,
-                        issuer: cert.issuer,
-                        source: cert.source,
-                        validFrom: cert.notBefore,
-                        validTo: cert.notAfter,
-                        certificateId: cert.certificateId
-                    }))
-                },
-                securityImplication: 'Wildcard certificates can be misused if subdomain takeover occurs or if certificate is compromised'
-            });
+
+        // Historical-only usage (nothing currently valid) downgraded to low risk
+        const topLevelHistorical = topLevelPatterns.filter(p => p.activeCount === 0);
+        if (topLevelHistorical.length > 0) {
+            issues.push(this.buildHistoricalWildcardFinding(topLevelHistorical, analysis, 'Top-level'));
         }
-        
-        console.log(`✅ Created ${issues.length} grouped wildcard certificate findings for ${wildcardCertificates.length} certificates`);
+
+        const subdomainActive = subdomainPatterns.filter(p => p.activeCount > 0);
+        if (subdomainActive.length > 0) {
+            issues.push(this.buildActiveWildcardFinding(subdomainActive, analysis, 'Subdomain', 'medium',
+                'allow SSL for any subdomain matching the pattern',
+                'Ensure proper subdomain access controls are in place',
+                'Wildcard certificates can be misused if subdomain takeover occurs or if certificate is compromised'));
+        }
+
+        const subdomainHistorical = subdomainPatterns.filter(p => p.activeCount === 0);
+        if (subdomainHistorical.length > 0) {
+            issues.push(this.buildHistoricalWildcardFinding(subdomainHistorical, analysis, 'Subdomain'));
+        }
+
+        console.log(`✅ Created ${issues.length} wildcard certificate findings from ${analysis.rawObservationCount} CT observations (${analysis.certificates.length} unique certificates, ${activePatterns.length} pattern(s) currently active)`);
         return issues;
+    }
+
+    // Normalize raw wildcard observations into per-pattern analysis:
+    // dedupe (the same certificate appears once per CT-log inclusion), classify by
+    // expiry, and merge validity windows into continuous usage periods.
+    analyzeWildcardCertPatterns(wildcardCertificates, now) {
+        const unique = new Map();
+        for (const cert of wildcardCertificates) {
+            // Instant-normalized key (see wildcardDateKey): crt.sh (naive ISO) and SSLMate
+            // (Z-suffixed ISO) render the same instant differently; both must dedupe to one.
+            const key = `${cert.domain}|${cert.issuer}|${this.wildcardDateKey(cert.notBefore)}|${this.wildcardDateKey(cert.notAfter)}`;
+            if (!unique.has(key)) {
+                unique.set(key, cert);
+            }
+        }
+        const certificates = Array.from(unique.values());
+
+        const byPattern = new Map();
+        for (const cert of certificates) {
+            if (!byPattern.has(cert.domain)) {
+                byPattern.set(cert.domain, []);
+            }
+            byPattern.get(cert.domain).push(cert);
+        }
+
+        const patterns = [];
+        for (const [domain, certs] of byPattern) {
+            let activeCount = 0;
+            let expiredCount = 0;
+            for (const cert of certs) {
+                const status = this.getWildcardCertStatus(cert, now);
+                if (status === 'active') {
+                    activeCount++;
+                } else if (status === 'expired') {
+                    expiredCount++;
+                }
+            }
+            patterns.push({
+                domain,
+                certs,
+                activeCount,
+                expiredCount,
+                unknownCount: certs.length - activeCount - expiredCount,
+                continuity: this.analyzeWildcardContinuity(certs, now),
+                certDetails: this.sortWildcardCertDetails(certs.map(c => this.wildcardCertDetail(c, now)))
+            });
+        }
+
+        let expiredCount = 0;
+        let unknownCount = 0;
+        for (const cert of certificates) {
+            const status = this.getWildcardCertStatus(cert, now);
+            if (status === 'expired') {
+                expiredCount++;
+            } else if (status === 'unknown') {
+                unknownCount++;
+            }
+        }
+
+        return {
+            patterns,
+            certificates,
+            rawObservationCount: wildcardCertificates.length,
+            expiredCount,
+            unknownCount
+        };
+    }
+
+    // Instant-normalized key so equivalent validity dates formatted differently
+    // by different sources dedupe to the same certificate: crt.sh emits naive ISO
+    // (no timezone), SSLMate emits Z-suffixed ISO - both mean the same instant.
+    wildcardDateKey(value) {
+        if (!value) {
+            return '';
+        }
+        const str = String(value);
+        const normalized = /[zZ]$|[+-]\d{2}:?\d{2}$/.test(str) ? str : `${str}Z`;
+        const ms = Date.parse(normalized);
+        return isNaN(ms) ? str : String(ms);
+    }
+
+    // 'active' only when a parseable validity window covers now; missing/unparseable
+    // or not-yet-valid dates can never prove an active wildcard.
+    // Note: raw strings are parsed as-is (new Date treats naive ISO as local time),
+    // matching the pre-existing classification behavior; only the dedup key
+    // (wildcardDateKey) normalizes to UTC so cross-source instants compare equal.
+    getWildcardCertStatus(cert, now) {
+        const nowMs = now.getTime();
+        if (cert.notBefore) {
+            const from = new Date(cert.notBefore);
+            if (!isNaN(from.getTime()) && from.getTime() > nowMs) {
+                return 'unknown';
+            }
+        }
+        if (!cert.notAfter) {
+            return 'unknown';
+        }
+        const expiry = new Date(cert.notAfter);
+        if (isNaN(expiry.getTime())) {
+            return 'unknown';
+        }
+        return expiry.getTime() >= nowMs ? 'active' : 'expired';
+    }
+
+    // Merge certificate validity windows into usage periods. Overlapping or
+    // adjacent (<= 1 day) windows merge; anything else is a real usage gap.
+    // Note: CT logs are incomplete before ~2018, so pre-2018 gaps may be artifacts.
+    analyzeWildcardContinuity(certs, now) {
+        const windows = [];
+        for (const cert of certs) {
+            if (!cert.notBefore || !cert.notAfter) {
+                continue;
+            }
+            const from = new Date(cert.notBefore);
+            const to = new Date(cert.notAfter);
+            if (isNaN(from.getTime()) || isNaN(to.getTime())) {
+                continue;
+            }
+            if (from.getTime() > now.getTime()) {
+                continue; // future-dated windows are not usage history and must not create past gaps
+            }
+            windows.push({ from, to });
+        }
+
+        if (windows.length === 0) {
+            return { hasDates: false, activeNow: false, continuous: null, since: null, currentStreakSince: null, lastExpiry: null, periods: [], gaps: [] };
+        }
+
+        windows.sort((a, b) => a.from - b.from);
+        const GRACE_MS = 24 * 60 * 60 * 1000; // adjacent windows (<= 1 day apart) count as continuous
+        const periods = [];
+        for (const w of windows) {
+            const last = periods[periods.length - 1];
+            if (last && w.from.getTime() <= last.to.getTime() + GRACE_MS) {
+                if (w.to.getTime() > last.to.getTime()) {
+                    last.to = w.to;
+                }
+            } else {
+                periods.push({ from: w.from, to: w.to });
+            }
+        }
+
+        const gaps = [];
+        for (let i = 0; i < periods.length - 1; i++) {
+            gaps.push({
+                from: periods[i].to.toISOString(),
+                to: periods[i + 1].from.toISOString(),
+                days: Math.round((periods[i + 1].from.getTime() - periods[i].to.getTime()) / (24 * 60 * 60 * 1000))
+            });
+        }
+
+        const nowMs = now.getTime();
+        const currentPeriod = periods.find(p => p.to.getTime() >= nowMs) || null;
+
+        return {
+            hasDates: true,
+            activeNow: currentPeriod !== null,
+            continuous: periods.length === 1,
+            since: periods[0].from.toISOString(),
+            currentStreakSince: currentPeriod ? currentPeriod.from.toISOString() : null,
+            lastExpiry: periods[periods.length - 1].to.toISOString(),
+            periods: periods.map(p => ({ from: p.from.toISOString(), to: p.to.toISOString() })),
+            gaps
+        };
+    }
+
+    // Top-level wildcard = the wildcard base equals the scanned domain.
+    // Robust for multi-label TLDs (e.g. *.foo.co.uk) unlike a label-count regex.
+    // Falls back to the legacy label-count heuristic when no base domain is available.
+    isTopLevelWildcardPattern(patternDomain, baseDomain) {
+        const target = String(patternDomain || '').toLowerCase();
+        if (!target.startsWith('*.')) {
+            return false;
+        }
+        if (baseDomain) {
+            const base = String(baseDomain).toLowerCase().replace(/\.+$/, '');
+            return target.slice(2) === base;
+        }
+        return /^\*\.[^.]+\.[^.]+$/.test(target);
+    }
+
+    formatWildcardMonthYear(isoDate) {
+        const d = new Date(isoDate);
+        if (isNaN(d.getTime())) {
+            return 'unknown';
+        }
+        return d.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+    }
+
+    // 'continuous use since Sep 2014' / 'current streak since Jun 2023 after 1 gap' / ''
+    formatWildcardContinuityFragment(continuity) {
+        if (!continuity || !continuity.hasDates || !continuity.activeNow) {
+            return '';
+        }
+        if (continuity.continuous) {
+            return `continuous use since ${this.formatWildcardMonthYear(continuity.since)}`;
+        }
+        const gapCount = continuity.gaps.length;
+        const gapPart = gapCount > 0 ? ` after ${gapCount} gap${gapCount > 1 ? 's' : ''}` : '';
+        return `current streak since ${this.formatWildcardMonthYear(continuity.currentStreakSince)}${gapPart}`;
+    }
+
+    // '*.a.com, *.b.com' / '*.a.com, *.b.com +2 more'
+    formatWildcardPatternList(domains, maxList = 3) {
+        if (domains.length <= maxList) {
+            return domains.join(', ');
+        }
+        return `${domains.slice(0, maxList).join(', ')} +${domains.length - maxList} more`;
+    }
+
+    wildcardPatternSummary(pattern) {
+        return {
+            domain: pattern.domain,
+            activeCertificateCount: pattern.activeCount,
+            expiredCertificateCount: pattern.expiredCount,
+            continuity: pattern.continuity
+        };
+    }
+
+    wildcardCertDetail(cert, now) {
+        const status = this.getWildcardCertStatus(cert, now);
+        const detail = {
+            domain: cert.domain,
+            issuer: cert.issuer,
+            source: cert.source,
+            validFrom: cert.notBefore,
+            validTo: cert.notAfter,
+            certificateId: cert.certificateId,
+            status
+        };
+        if (status === 'active' && cert.notAfter) {
+            const expiry = new Date(cert.notAfter);
+            detail.daysRemaining = Math.ceil((expiry.getTime() - now.getTime()) / (24 * 60 * 60 * 1000));
+        }
+        return detail;
+    }
+
+    // Active certificates first (soonest expiry first), then expired (most recently
+    // expired first), unknown dates last - so UI examples and exports lead with live certs.
+    sortWildcardCertDetails(details) {
+        const rank = { active: 0, expired: 1, unknown: 2 };
+        return details.sort((a, b) => {
+            if (rank[a.status] !== rank[b.status]) {
+                return rank[a.status] - rank[b.status];
+            }
+            if (a.status === 'active') {
+                return new Date(a.validTo) - new Date(b.validTo);
+            }
+            return new Date(b.validTo || 0) - new Date(a.validTo || 0);
+        });
+    }
+
+    buildDataAccuracyDescription(activePatterns) {
+        const domains = activePatterns.map(p => p.domain);
+        if (domains.length === 1) {
+            const continuityFragment = this.formatWildcardContinuityFragment(activePatterns[0].continuity);
+            const continuityPart = continuityFragment ? ` (${continuityFragment})` : '';
+            return `Wildcard certificate in use: ${domains[0]}${continuityPart} - subdomains matching this pattern may not appear in Certificate Transparency logs`;
+        }
+        return `Wildcard certificates in use (${domains.length} patterns): ${this.formatWildcardPatternList(domains)} - subdomains matching these patterns may not appear in Certificate Transparency logs`;
+    }
+
+    buildActiveWildcardFinding(patterns, analysis, scopeLabel, risk, capability, recommendation, implication) {
+        const certDetails = this.sortWildcardCertDetails(patterns.flatMap(p => p.certDetails));
+        const activeCertCount = patterns.reduce((sum, p) => sum + p.activeCount, 0);
+        const expiredCertCount = patterns.reduce((sum, p) => sum + p.expiredCount, 0);
+        const unknownCertCount = patterns.reduce((sum, p) => sum + p.unknownCount, 0);
+        const domains = patterns.map(p => p.domain);
+
+        const scope = scopeLabel.toLowerCase();
+        const patternLabel = patterns.length > 1
+            ? `Active ${scope} wildcard certificates (${patterns.length} patterns): ${this.formatWildcardPatternList(domains)}`
+            : `Active ${scope} wildcard certificate: ${domains[0]}`;
+        const continuityFragment = patterns.length === 1 ? this.formatWildcardContinuityFragment(patterns[0].continuity) : '';
+        const validityPart = `(${activeCertCount} certificate${activeCertCount !== 1 ? 's' : ''} valid now${continuityFragment ? `, ${continuityFragment}` : ''})`;
+
+        return {
+            type: 'wildcard_certificate_active',
+            risk,
+            description: `${patternLabel} ${validityPart} - ${capability}`,
+            recommendation,
+            details: {
+                certificateCount: activeCertCount,
+                activeCertificateCount: activeCertCount,
+                expiredCertificateCount: expiredCertCount,
+                unknownCertificateCount: unknownCertCount,
+                rawObservationCount: analysis.rawObservationCount,
+                patterns: domains,
+                patternDetails: patterns.map(p => this.wildcardPatternSummary(p)),
+                certificates: certDetails
+            },
+            securityImplication: implication
+        };
+    }
+
+    buildHistoricalWildcardFinding(patterns, analysis, scopeLabel) {
+        const certDetails = this.sortWildcardCertDetails(patterns.flatMap(p => p.certDetails));
+        const expiredCertCount = patterns.reduce((sum, p) => sum + p.expiredCount, 0);
+        const unknownCertCount = patterns.reduce((sum, p) => sum + p.unknownCount, 0);
+        const domains = patterns.map(p => p.domain);
+
+        const scope = scopeLabel.toLowerCase();
+        const patternLabel = patterns.length > 1
+            ? `Historical ${scope} wildcard certificates observed (${patterns.length} patterns): ${this.formatWildcardPatternList(domains)}`
+            : `Historical ${scope} wildcard certificates observed: ${domains[0]}`;
+
+        // Usage-period fragment (single pattern with known dates only)
+        let periodFragment = '';
+        if (patterns.length === 1) {
+            const continuity = patterns[0].continuity;
+            if (continuity.hasDates) {
+                if (continuity.periods.length === 1) {
+                    periodFragment = ` (${this.formatWildcardMonthYear(continuity.periods[0].from)} - ${this.formatWildcardMonthYear(continuity.periods[0].to)})`;
+                } else {
+                    periodFragment = ` (last expired ${this.formatWildcardMonthYear(continuity.lastExpiry)})`;
+                }
+            }
+        }
+
+        return {
+            type: 'wildcard_certificate_historical',
+            risk: 'low',
+            description: `${patternLabel}${periodFragment} - no active wildcard`,
+            recommendation: 'No wildcard certificate for this pattern is currently valid. CT-based subdomain discovery is likely complete for it; no action required.',
+            details: {
+                certificateCount: expiredCertCount + unknownCertCount,
+                activeCertificateCount: 0,
+                expiredCertificateCount: expiredCertCount,
+                unknownCertificateCount: unknownCertCount,
+                rawObservationCount: analysis.rawObservationCount,
+                patterns: domains,
+                patternDetails: patterns.map(p => this.wildcardPatternSummary(p)),
+                certificates: certDetails
+            },
+            securityImplication: 'Expired wildcard certificates cannot secure new subdomains; the historical pattern may hint at previously used infrastructure.'
+        };
     }
 
     detectEmailSecurityIssues(records) {
