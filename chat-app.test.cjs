@@ -770,9 +770,11 @@ test('blocks render: paragraphs, bullet and ordered lists, headings, fenced code
 
     assert.equal(ul.length, 1);
     assert.equal(ul[0].children.length, 2, 'two bullet items');
-    assert.ok(collectText(ul[0].children[0]).includes('ci.example.com'));
     const strong = findChildren(ul[0].children[0], 'STRONG');
     assert.equal(strong.length, 1, 'inline bold works inside list items');
+    // Exact equality (not substring .includes): CodeQL flags substring checks
+    // on URL-derived text as incomplete sanitization.
+    assert.equal(collectText(strong[0]), 'ci.example.com', 'subdomain name carries the emphasis');
 
     assert.equal(ol.length, 1);
     assert.equal(ol[0].children.length, 2, 'two ordered items');
