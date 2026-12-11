@@ -1457,7 +1457,6 @@ class UIRenderer {
                         🔎 TLSA pin verification unavailable (Certificate Transparency lookup failed)
                     </div>`;
             } else {
-                const verdictColors = { expired: 'var(--accent-red)', revoked: 'var(--accent-yellow)', unmatched: 'var(--accent-yellow)' };
                 let verificationHtml = `${okCount}/${pins.length} pins matched via Certificate Transparency`;
                 for (const pin of badPins) {
                     const label = pin.verdict === 'expired' ? 'expired certificate' : pin.verdict === 'revoked' ? 'revoked certificate' : 'pin mismatch';

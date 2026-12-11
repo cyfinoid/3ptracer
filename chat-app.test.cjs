@@ -731,14 +731,14 @@ test('unparseable or dotless-host https URLs never become anchors (CodeQL partia
     const { appendInline, document } = loadRenderer();
     const parent = document.createElement('p');
     // https scheme in the markdown but no real registrable host, and a
-    // whitespace-broken URL - neither may produce a live anchor.
+    // whitespace-broken URL - the only anchor that may be created is the
+    // well-formed one (https://a.bad.host).
     const hostile = 'see [x](https://localhost/x) and [y](https://evil.com/x and [z](https://a.bad.host)';
     appendInline(parent, hostile, document);
     const anchors = findChildren(parent, 'A');
-    for (const a of anchors) {
-        const host = new URL(a.href).hostname;
-        assert.ok(host.includes('.'), `every created anchor has a real hostname: ${a.href}`);
-    }
+    assert.equal(anchors.length, 1, 'only the well-formed URL becomes an anchor');
+    // exact hostname equality - never substring checks on URL parts
+    assert.equal(new URL(anchors[0].href).hostname, 'a.bad.host');
 });
 
 test('blocks render: paragraphs, bullet and ordered lists, headings, fenced code', () => {

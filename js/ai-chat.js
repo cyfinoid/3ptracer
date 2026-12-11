@@ -542,8 +542,8 @@ class AIChat {
      * @returns {Promise<{answer: string, toolCalls: Array}>}
      */
     async ask(question, handlers = {}) {
-        const onToolCall = typeof handlers.onToolCall === 'function' ? handlers.onToolCall : () => {};
-        const onStatus = typeof handlers.onStatus === 'function' ? handlers.onStatus : () => {};
+        // Status/tool-call callbacks are re-derived inside runAgentLoop from
+        // the same handlers object - no local copies needed here.
 
         if (!this.context || !this.context.processedData) {
             throw new Error('Run an analysis first, then ask questions about it.');
@@ -1321,14 +1321,17 @@ class AIChat {
                 parent.appendChild(code);
             } else if (match[8] !== undefined) {
                 // Model output is untrusted: a link is only created when the
-                // URL survives strict parsing, is https, and has a real
-                // hostname (CodeQL js/partial-url). Everything else renders
-                // as plain text, so javascript:/data: URLs and hostless or
-                // exotic values can never become live anchors.
+                // URL survives strict parsing, is https, and its hostname is a
+                // well-formed domain (anchored full-format check - substring
+                // checks like includes('.') are incomplete sanitization and
+                // accept hosts such as trusted.com.evil.example). Everything
+                // else renders as plain text, so javascript:/data: URLs,
+                // hostless or exotic values can never become live anchors.
                 let parsedHref = null;
                 try {
                     const candidate = new URL(match[9]);
-                    if (candidate.protocol === 'https:' && candidate.hostname.includes('.')) {
+                    const validHostname = /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i.test(candidate.hostname);
+                    if (candidate.protocol === 'https:' && validHostname) {
                         parsedHref = candidate.href;
                     }
                 } catch (e) { /* not a parseable URL - falls through to plain text */ }
