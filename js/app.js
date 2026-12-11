@@ -121,6 +121,26 @@ function setupKeyboardShortcuts() {
             return;
         }
         
+        // Escape: Close modals (works even while typing - it is a cancel key)
+        if (e.key === 'Escape') {
+            // Close history modal if open
+            const historyModal = document.getElementById('historyModal');
+            if (historyModal && historyModal.style.display !== 'none') {
+                historyModal.style.display = 'none';
+                return;
+            }
+
+            // Close AI sidebar if open
+            if (document.body.classList.contains('ai-sidebar-open')) {
+                closeAISidebar();
+                return;
+            }
+
+            // Note: Canceling analysis would require AbortController support
+            // which would need deeper changes to the async flow
+            return;
+        }
+
         // Skip other shortcuts if typing in input
         if (isInputFocused) return;
         
@@ -170,20 +190,6 @@ function setupKeyboardShortcuts() {
             if (window.exportManager) {
                 window.exportManager.showHistoryModal();
             }
-            return;
-        }
-        
-        // Escape: Close modals or cancel analysis
-        if (e.key === 'Escape') {
-            // Close history modal if open
-            const historyModal = document.getElementById('historyModal');
-            if (historyModal && historyModal.style.display !== 'none') {
-                historyModal.style.display = 'none';
-                return;
-            }
-            
-            // Note: Canceling analysis would require AbortController support
-            // which would need deeper changes to the async flow
             return;
         }
         
@@ -520,6 +526,13 @@ function exportBatchResults() {
 // This is fine - PWA features are optional enhancements.
 // Core functionality works without service worker.
 
+function promptForServiceWorkerUpdate(worker) {
+    if (confirm('New version available! Reload to update?')) {
+        worker.postMessage('skipWaiting');
+        window.location.reload();
+    }
+}
+
 function registerServiceWorker() {
     // Skip registration for file:// protocol
     if (window.location.protocol === 'file:') {
@@ -531,17 +544,21 @@ function registerServiceWorker() {
         navigator.serviceWorker.register('/sw.js')
             .then(registration => {
                 if (window.logger) window.logger.debug(`Service Worker registered: ${registration.scope}`);
-                
+
+                // A newer generation may already be WAITING from a previous
+                // page load - updatefound never fires for it, so it must be
+                // picked up here or it never activates.
+                if (registration.waiting && navigator.serviceWorker.controller) {
+                    promptForServiceWorkerUpdate(registration.waiting);
+                }
+
                 // Check for updates
                 registration.addEventListener('updatefound', () => {
                     const newWorker = registration.installing;
                     newWorker.addEventListener('statechange', () => {
                         if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
                             // New content available, show update prompt
-                            if (confirm('New version available! Reload to update?')) {
-                                newWorker.postMessage('skipWaiting');
-                                window.location.reload();
-                            }
+                            promptForServiceWorkerUpdate(newWorker);
                         }
                     });
                 });
@@ -553,14 +570,202 @@ function registerServiceWorker() {
     }
 }
 
+// ==========================================
+// AI Assistant sidebar (Issue #15/#18 UI rework)
+// ==========================================
+
+// Toggle the AI sidebar. Docked next to the report on desktop (>= 1024px),
+// slide-over drawer with backdrop on smaller screens.
+function toggleAISidebar() {
+    const sidebar = document.getElementById('aiSidebar');
+    const fab = document.getElementById('aiSidebarToggle');
+    if (!sidebar) return;
+    const open = document.body.classList.toggle('ai-sidebar-open');
+    sidebar.setAttribute('aria-hidden', String(!open));
+    if (fab) fab.setAttribute('aria-expanded', String(open));
+    if (open) {
+        if (window.aiChat && typeof window.aiChat.refreshFindingsView === 'function') {
+            window.aiChat.refreshFindingsView();
+        }
+        // Surface the model loader in the chat area when no engine is usable
+        if (window.aiChat && typeof window.aiChat.refreshEngineAvailabilityUI === 'function') {
+            window.aiChat.refreshEngineAvailabilityUI();
+        }
+        // Autofocus the chat input on desktop (on mobile the on-screen keyboard
+        // would cover half the drawer)
+        const inputEl = document.getElementById('aiChatInput');
+        if (inputEl && window.matchMedia('(min-width: 1024px)').matches) {
+            inputEl.focus();
+        }
+    }
+}
+
+function closeAISidebar() {
+    const sidebar = document.getElementById('aiSidebar');
+    const fab = document.getElementById('aiSidebarToggle');
+    document.body.classList.remove('ai-sidebar-open');
+    if (sidebar) sidebar.setAttribute('aria-hidden', 'true');
+    if (fab) fab.setAttribute('aria-expanded', 'false');
+}
+
+// ==========================================
+// Restore last stored analysis (IndexedDB persistence)
+// ==========================================
+
+/**
+ * Restore the most recent stored analysis after a page reload: re-render the
+ * report, refill the AI sidebar summary/chat, and re-wire exports. Skipped
+ * when the URL requests a specific domain (a fresh analysis takes over).
+ */
+/**
+ * Render a stored analysis record: AI contexts, report, rehydrated
+ * DataProcessor, banner, chat session, and export wiring. Shared by the
+ * automatic last-scan restore and the stored-analyses dropdown.
+ * @param {Object} record - StorageManager analysis record (Maps revived)
+ */
+async function loadAndDisplayAnalysis(record) {
+    // AI contexts must be set BEFORE rendering - the sidebar summary is
+    // refreshed from them during displayResults. Skipped when the AI feature
+    // gate is disabled (window.aiChat/aiAnalyzer never initialize).
+    if (window.aiAnalyzer) {
+        window.aiAnalyzer.setContext(record.processedData, record.securityResults || {}, record.interestingFindings || []);
+    }
+    if (window.aiChat) {
+        window.aiChat.setContext(record.processedData, record.securityResults || {}, null, record.id);
+    }
+
+    // Rehydrate the DataProcessor from the stored Maps BEFORE rendering so
+    // data-processor derived sections (CNAME mappings, Other Services
+    // grouping) and the data-processor backed export sections keep working
+    // on the restored report. A new analysis clears this state via
+    // clearInternalState().
+    const dataProcessor = app.analysisController?.dataProcessor;
+    if (dataProcessor && record.processedData.services instanceof Map) {
+        dataProcessor.clearProcessedData();
+        dataProcessor.processedData.services = record.processedData.services;
+        dataProcessor.processedData.subdomains = record.processedData.subdomains instanceof Map ? record.processedData.subdomains : new Map();
+        dataProcessor.processedData.redirectsToMain = record.processedData.redirectsToMain || [];
+        dataProcessor.processedData.historicalRecords = record.processedData.historicalRecords || [];
+        dataProcessor.processedData.dnsRecords = record.processedData.dnsRecords || [];
+    }
+    const enhancedProcessedData = {
+        ...record.processedData,
+        dataProcessor: dataProcessor || undefined
+    };
+
+    window.uiRenderer.displayResults(
+        enhancedProcessedData,
+        record.securityResults || {},
+        record.interestingFindings || [],
+        [],
+        false
+    );
+    window.uiRenderer.showRestoredBanner(record.domain, record.analyzedAt);
+
+    if (window.aiChat) {
+        await window.aiChat.loadSession();
+    }
+
+    if (window.exportManager) {
+        window.exportManager.setAnalysisData(enhancedProcessedData, record.securityResults || {}, record.domain, record.interestingFindings || []);
+    }
+    if (window.logger) window.logger.debug(`Restored stored analysis of ${record.domain} from ${record.analyzedAt}`);
+}
+
+/**
+ * Populate the stored-analyses dropdown from IndexedDB and select the given
+ * analysis (or the newest). Shows the bar only when at least one scan exists.
+ * @param {number|string|undefined} selectedId - Analysis id to select
+ */
+async function refreshStoredAnalysesDropdown(selectedId) {
+    const bar = document.getElementById('storedAnalysesBar');
+    const select = document.getElementById('storedAnalysesSelect');
+    if (!bar || !select || !window.storageManager) return;
+    try {
+        await window.storageManager.init();
+        const list = await window.storageManager.listAnalyses(20);
+        if (!list.length) {
+            bar.style.display = 'none';
+            select.innerHTML = '';
+            return;
+        }
+        select.innerHTML = list.map(r => {
+            const label = `${r.domain} — ${r.analysisMode} — ${String(r.analyzedAt).slice(0, 16).replace('T', ' ')}`;
+            return `<option value="${r.id}">${window.CommonUtils.escapeHtml(label)}</option>`;
+        }).join('');
+        bar.style.display = 'block';
+        const wanted = (selectedId !== undefined && selectedId !== null)
+            ? list.find(r => r.id === Number(selectedId))
+            : list[0]; // newest when unspecified
+        if (wanted) select.value = String(wanted.id);
+    } catch (error) {
+        if (window.logger) window.logger.debug('Stored-analyses dropdown refresh failed:', error);
+    }
+}
+
+/**
+ * Load a specific stored analysis from the dropdown.
+ * @param {string} idStr - Analysis record id (string from <select> value)
+ */
+async function loadStoredAnalysis(idStr) {
+    const id = Number(idStr);
+    if (!id || !window.storageManager) return;
+    if (analysisInProgress) return; // a fresh analysis owns the report
+    try {
+        const record = await window.storageManager.loadAnalysis(id);
+        if (!record || !record.processedData) return;
+        await loadAndDisplayAnalysis(record);
+        if (window.logger) window.logger.debug(`Loaded stored analysis #${id} (${record.domain})`);
+    } catch (error) {
+        // A failed dropdown switch must be visible - silent failure leaves the
+        // user staring at an unchanged report.
+        console.warn('⚠️ Stored analysis load failed:', error);
+    }
+}
+window.loadStoredAnalysis = loadStoredAnalysis;
+
+async function restoreLastAnalysis() {
+    try {
+        if (!window.storageManager || !window.uiRenderer) return;
+        await window.storageManager.init();
+        const record = await window.storageManager.loadLatestAnalysis();
+        if (!record || !record.processedData) return;
+        if (analysisInProgress) return; // a fresh analysis already started
+
+        await loadAndDisplayAnalysis(record);
+        refreshStoredAnalysesDropdown(record.id);
+    } catch (error) {
+        if (window.logger) window.logger.debug('Stored analysis restore failed:', error);
+    }
+}
+
+// Listen for persisted analyses so the stored-analyses dropdown stays current
+window.addEventListener('3ptracer:analysis-persisted', function(event) {
+    const id = event.detail && event.detail.id;
+    if (typeof refreshStoredAnalysesDropdown === 'function') {
+        refreshStoredAnalysesDropdown(id);
+    }
+});
+
 // Initialize app when DOM is ready
 document.addEventListener('DOMContentLoaded', function() {
+    // AI feature gate: when disabled, strip the sidebar UI entirely. The AI
+    // scripts also skip initialization, so nothing AI-related runs at all.
+    if (!(window.AI_CONFIG && window.AI_CONFIG.ENABLED)) {
+        document.querySelectorAll('#aiSidebar, #aiSidebarToggle, #aiSidebarBackdrop').forEach(el => el.remove());
+    }
+
     // L3: Register service worker for PWA
     registerServiceWorker();
-    
+
     // M4: Setup keyboard shortcuts
     setupKeyboardShortcuts();
-    
+
+    // Populate the stored-analyses dropdown (bar stays hidden when empty)
+    if (typeof refreshStoredAnalysesDropdown === 'function') {
+        refreshStoredAnalysesDropdown();
+    }
+
     const domainInput = document.getElementById('domain');
     
     if (domainInput) {
@@ -593,6 +798,12 @@ document.addEventListener('DOMContentLoaded', function() {
             if (savedDomain) {
                 domainInput.value = savedDomain;
             }
+
+            // Restore the last stored analysis (IndexedDB). Deferred so the
+            // initial page paint is not blocked by storage reads.
+            setTimeout(() => {
+                restoreLastAnalysis();
+            }, 0);
         }
     }
     
@@ -683,17 +894,70 @@ async function importAnalysisData(importData) {
             return;
         }
         
+        // Rehydrate the DataProcessor from the imported Maps BEFORE display so
+        // data-processor derived sections (CNAME mappings, Other Services
+        // grouping, raw DNS zone) work on imported data. Without this the
+        // sections silently render empty even though the data was imported.
+        if (analysisController.dataProcessor) {
+            analysisController.dataProcessor.clearProcessedData();
+            if (processedData.services instanceof Map) {
+                analysisController.dataProcessor.processedData.services = processedData.services;
+            }
+            if (processedData.subdomains instanceof Map) {
+                analysisController.dataProcessor.processedData.subdomains = processedData.subdomains;
+            }
+            analysisController.dataProcessor.processedData.redirectsToMain = processedData.redirectsToMain || [];
+            analysisController.dataProcessor.processedData.historicalRecords = processedData.historicalRecords || [];
+            analysisController.dataProcessor.processedData.dnsRecords = processedData.dnsRecords || [];
+        }
+
+        // Stamp the domain: the AI summary, sidebar status line, and AI
+        // session records read stats.domain / processedData.domain.
+        processedData.domain = importData.meta.domain;
+        if (processedData.stats) processedData.stats.domain = importData.meta.domain;
+
         // Add dataProcessor reference to processedData (required by UI renderer)
         // This allows the UI to access methods like getRawDNSRecords() even for imported data
         if (analysisController.dataProcessor) {
             processedData.dataProcessor = analysisController.dataProcessor;
         }
-        
+
         // Ensure window.uiRenderer is set for button onclick handlers
         if (!window.uiRenderer) {
             window.uiRenderer = analysisController.uiRenderer;
         }
-        
+
+        // Hand the imported data to the AI modules BEFORE rendering (the
+        // sidebar summary refreshes from this context at render time). Without
+        // this, imported analyses were invisible to the AI chat and summary.
+        // Skipped when the AI feature gate is disabled.
+        if (window.aiAnalyzer) {
+            window.aiAnalyzer.setContext(processedData, securityResults, interestingFindings);
+        }
+
+        // Persist the imported analysis so it joins the stored-analyses
+        // dropdown and gets an AI session id. Note: saveAnalysis dispatches
+        // 3ptracer:analysis-persisted, which refreshes the dropdown.
+        let analysisId = null;
+        if (window.storageManager) {
+            try {
+                analysisId = await window.storageManager.saveAnalysis({
+                    domain: importData.meta.domain,
+                    analysisMode: processedData.analysisMode || 'imported',
+                    processedData: processedData,
+                    securityResults: securityResults,
+                    interestingFindings: interestingFindings
+                });
+            } catch (error) {
+                if (window.logger) window.logger.debug('Imported analysis persistence failed:', error);
+            }
+        }
+
+        if (window.aiChat) {
+            window.aiChat.setContext(processedData, securityResults, null, analysisId);
+            await window.aiChat.loadSession();
+        }
+
         // Display the imported results
         analysisController.uiRenderer.displayResults(
             processedData,
@@ -701,7 +965,7 @@ async function importAnalysisData(importData) {
             interestingFindings,
             [] // No API notifications for imported data
         );
-        
+
         // Update export manager with imported data
         if (window.exportManager) {
             // Export manager will serialize the data internally

@@ -261,6 +261,67 @@ class UIRenderer {
         this.displayCollapsibleSection('Historical Records', () => {
             this.displayHistoricalRecords(processedData.historicalRecords);
         }, false, processedData.historicalRecords?.length || 0);
+
+        // Issue #15/#18 (UI rework): the AI Assistant moved out of the report
+        // into a dedicated sidebar (index.html #aiSidebar). Only the sidebar's
+        // deterministic summary is refreshed here; the progressive path skips
+        // it - it re-renders per batch and must not restart AI generation.
+        if (!isProgressive) {
+            this.updateAISidebar();
+        }
+    }
+
+    // Issue #15/#18: Refresh the AI sidebar's deterministic summary block from
+    // the current AIAnalyzer context. The summary is computed locally (no
+    // model); AI summary and chat are opt-in flows in ai-analyzer.js/ai-chat.js.
+    updateAISidebar() {
+        const listEl = document.getElementById('aiSummaryList');
+        const statusEl = document.getElementById('aiSidebarStatus');
+        if (!listEl || !window.aiAnalyzer || typeof window.aiAnalyzer.buildDeterministicSummary !== 'function') return;
+
+        const summary = window.aiAnalyzer.buildDeterministicSummary();
+        const escape = (value) => window.CommonUtils.escapeHtml(String(value ?? ''));
+
+        // Deterministic summary rows (no AI - same input, same output)
+        const summaryRows = [];
+        if (summary) {
+            summaryRows.push(`Subdomains discovered: <strong>${escape(summary.totalSubdomains)}</strong>`);
+            summaryRows.push(`Third-party services: <strong>${escape(summary.totalServices)}</strong>`);
+            if (summary.topVendors.length > 0) {
+                summaryRows.push(`Top vendors: ${summary.topVendors.map(v => `${escape(v.vendor)} (${escape(v.count)})`).join(', ')}`);
+            }
+            summaryRows.push(`Security issues: high <strong>${escape(summary.riskCounts.high)}</strong>, medium <strong>${escape(summary.riskCounts.medium)}</strong>, low <strong>${escape(summary.riskCounts.low)}</strong>`);
+            summaryRows.push(`DNSSEC: ${escape(summary.dnssecStatus || 'unknown')} · DANE: ${summary.daneEnabled ? 'enabled' : 'not configured'} · MTA-STS: ${summary.mtaStsEnabled ? 'enabled' : 'not configured'} · SPF: ${summary.spfPresent ? 'present' : 'missing'}`);
+            if (summary.sovereigntyCountries !== null) {
+                summaryRows.push(`Infrastructure spread over <strong>${escape(summary.sovereigntyCountries)}</strong> countries`);
+            }
+            if (statusEl) {
+                const contextDomain = summary.domain
+                    || window.exportManager?.analysisData?.domain
+                    || 'unknown domain';
+                statusEl.textContent = `Context: ${contextDomain} — your data stays on this device.`;
+            }
+        } else {
+            summaryRows.push('Run an analysis to populate the summary.');
+        }
+
+        listEl.innerHTML = summaryRows.map(row => `<li style="margin: 2px 0;">${row}</li>`).join('');
+    }
+
+    /**
+     * Show an info banner above the results when a stored analysis was
+     * restored from IndexedDB on page load.
+     * @param {string} domain - Restored domain
+     * @param {string} analyzedAt - ISO timestamp of the stored analysis
+     */
+    showRestoredBanner(domain, analyzedAt) {
+        if (!this.dynamicContainer) return;
+        const banner = document.createElement('div');
+        banner.className = 'restored-banner';
+        banner.style.cssText = 'padding: 10px 14px; margin-bottom: 12px; background: var(--bg-tertiary); border: 1px solid var(--border-color); border-left: 4px solid var(--accent-blue); border-radius: 8px; color: var(--text-secondary); font-size: 0.85em;';
+        const analyzedLabel = analyzedAt ? new Date(analyzedAt).toLocaleString() : 'an earlier time';
+        banner.textContent = `ℹ️ Restored your last analysis of ${domain || 'unknown domain'} (from ${analyzedLabel}) from this browser's storage. Run a new analysis to refresh the data.`;
+        this.dynamicContainer.prepend(banner);
     }
 
     // Display statistics based on analysis mode
@@ -1053,10 +1114,25 @@ class UIRenderer {
             };
             const provider = providerMap[dkim.selector] || 'Unknown';
             
+            // Issue #17: key strength badge when a parsed assessment is available
+            let keyStrengthBadge = '';
+            if (dkim.keyStrength && dkim.keyStrength.level !== 'unknown') {
+                const strengthColors = {
+                    'strong': 'var(--accent-green)',
+                    'moderate': 'var(--accent-yellow)',
+                    'insufficient': 'var(--accent-red)'
+                };
+                const badgeColor = strengthColors[dkim.keyStrength.level] || 'var(--text-secondary)';
+                const bitsLabel = dkim.keyStrength.keyBits ? `${dkim.keyStrength.keyBits}-bit ` : '';
+                const algoLabel = (dkim.keyStrength.algorithm || '').toUpperCase();
+                // Key data originates from DNS records (untrusted) - escape before HTML
+                keyStrengthBadge = `<span style="font-size: 0.75em; padding: 2px 8px; border: 1px solid ${badgeColor}; border-radius: 3px; color: ${badgeColor};">${window.CommonUtils.escapeHtml(bitsLabel)}${window.CommonUtils.escapeHtml(algoLabel)}</span>`;
+            }
+
             html += `
                 <div style="padding: 12px; background: var(--card-bg); border-radius: 6px; border-left: 4px solid #28a745;">
                     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-                        <strong style="color: var(--text-primary);">${dkim.selector}._domainkey</strong>
+                        <strong style="color: var(--text-primary);">${dkim.selector}._domainkey${keyStrengthBadge}</strong>
                         <span style="font-size: 0.85em; color: var(--text-secondary);">${provider}</span>
                     </div>
                     <code style="font-size: 0.75em; word-break: break-all; color: var(--text-secondary); display: block; max-height: 60px; overflow: hidden;">
@@ -1360,6 +1436,43 @@ class UIRenderer {
                     </div>`;
         }
         
+        // Issue #16: show which hosts were probed for SMTP DANE (RFC 7672 per-MX checks)
+        if (Array.isArray(dane.mxHostsChecked) && dane.mxHostsChecked.length > 0) {
+            const hostList = dane.mxHostsChecked.map(host => window.CommonUtils.escapeHtml(host)).join(', ');
+            html += `
+                <div style="margin-top: 10px; font-size: 0.8em; color: var(--text-secondary);">
+                    SMTP DANE probes: ${hostList}
+                </div>`;
+        }
+
+        // Issue #17: TLSA pin verification summary (via Certificate Transparency)
+        if (dane.pinVerification) {
+            const pins = dane.pinVerification.pins || [];
+            const okCount = pins.filter(p => p.verdict === 'ok').length;
+            const badPins = pins.filter(p => ['expired', 'revoked', 'unmatched'].includes(p.verdict));
+            const allUnavailable = pins.length > 0 && pins.every(p => p.verdict === 'unavailable');
+            if (allUnavailable) {
+                html += `
+                    <div style="margin-top: 10px; font-size: 0.8em; color: var(--text-secondary);">
+                        🔎 TLSA pin verification unavailable (Certificate Transparency lookup failed)
+                    </div>`;
+            } else {
+                let verificationHtml = `${okCount}/${pins.length} pins matched via Certificate Transparency`;
+                for (const pin of badPins) {
+                    const label = pin.verdict === 'expired' ? 'expired certificate' : pin.verdict === 'revoked' ? 'revoked certificate' : 'pin mismatch';
+                    verificationHtml += `<br>⚠️ ${window.CommonUtils.escapeHtml(pin.host)}: ${label}`;
+                }
+                const someUnavailable = pins.some(p => p.verdict === 'unavailable');
+                if (someUnavailable) {
+                    verificationHtml += `<br>${pins.filter(p => p.verdict === 'unavailable').length} pin(s) could not be checked (lookup failed)`;
+                }
+                html += `
+                    <div style="margin-top: 10px; font-size: 0.8em; color: ${badPins.length > 0 ? 'var(--accent-yellow)' : 'var(--text-secondary)'};">
+                        🔎 TLSA pin verification: ${verificationHtml}
+                    </div>`;
+            }
+        }
+
         html += '</div>';
         
         if (!dane.enabled) {
@@ -1511,9 +1624,9 @@ class UIRenderer {
                 const icon = categoryIcons[firstIssue.category] || '🔍';
                 
                 // Create group title
-                let groupTitle = firstIssue.description;
+                let groupTitle = window.CommonUtils.escapeHtml(firstIssue.description);
                 if (firstIssue.type === 'exposed_cloud_service' && firstIssue.service) {
-                    groupTitle = `Potential exposed cloud services: ${firstIssue.service}`;
+                    groupTitle = `Potential exposed cloud services: ${window.CommonUtils.escapeHtml(firstIssue.service)}`;
                 }
                 
                 const groupId = `sec_${groupKey}_${Math.random().toString(36).substr(2, 9)}`;
@@ -2055,7 +2168,10 @@ class UIRenderer {
         
         // Count subdomains with Shodan data (exclude private IPs from scan counts)
         const scannableSubdomains = allSubdomains.filter(s => !s.isPrivateIP && !(s.shodanInfo && s.shodanInfo.notApplicable));
-        const privateIPCount = allSubdomains.length - scannableSubdomains.length;
+        // "internal" = the IP is private; public-but-not-indexed hosts are
+        // counted separately so they are not mislabeled as internal.
+        const internalCount = allSubdomains.filter(s => !!s.isPrivateIP).length;
+        const notIndexedCount = allSubdomains.filter(s => window.CommonUtils.isShodanNotIndexed(s)).length;
         const withShodanQueried = scannableSubdomains.filter(s => s.shodanInfo !== null && s.shodanInfo !== undefined);
         const withShodanData = scannableSubdomains.filter(s => s.shodanInfo && s.shodanInfo.hasData);
         const withPorts = scannableSubdomains.filter(s => s.shodanInfo && s.shodanInfo.ports && s.shodanInfo.ports.length > 0);
@@ -2073,7 +2189,7 @@ class UIRenderer {
                     <span style="display: inline-block; animation: pulse 1.5s infinite;">⏳</span>
                     <strong>Loading port scan data...</strong> 
                     <span style="color: var(--text-secondary);">Querying Shodan InternetDB for open ports and vulnerabilities. This table will update automatically.</span>
-                    <span style="float: right; color: var(--text-secondary);">${withShodanQueried.length}/${scannableSubdomains.length} IPs scanned${privateIPCount > 0 ? ` (${privateIPCount} internal)` : ''}</span>
+                    <span style="float: right; color: var(--text-secondary);">${withShodanQueried.length}/${scannableSubdomains.length} IPs scanned${internalCount > 0 ? ` (${internalCount} internal)` : ''}${notIndexedCount > 0 ? ` (${notIndexedCount} not in Shodan index)` : ''}</span>
                 </div>`;
         }
         
@@ -2118,12 +2234,20 @@ class UIRenderer {
             const provider = subdomain.vendor?.vendor || subdomain.asnInfo?.isp || 'Unknown';
             const shodanInfo = subdomain.shodanInfo;
             const hasValidIP = ip && ip !== 'N/A';
-            const isPrivate = subdomain.isPrivateIP || (shodanInfo && shodanInfo.notApplicable);
-            
+            // "Internal" means the IP itself is private (RFC1918/loopback/
+            // link-local). A public IP that Shodan simply does not index
+            // (residential ranges) is NOT internal - it gets its own label
+            // instead of being lumped in (observed: blackice.home.wisser.se).
+            const isPrivate = !!subdomain.isPrivateIP;
+            const notIndexed = window.CommonUtils.isShodanNotIndexed(subdomain);
+
             // Format ports - link to Shodan host page
             let portsHtml = '';
             if (isPrivate) {
                 portsHtml = '<span style="color: var(--text-secondary); font-style: italic;" title="Internal/private IP - not scannable from the internet">Internal IP</span>';
+            } else if (notIndexed) {
+                const reason = (shodanInfo && shodanInfo.reason) || 'Public IP not indexed by Shodan InternetDB';
+                portsHtml = `<span style="color: var(--text-secondary); font-style: italic;" title="${window.CommonUtils.escapeHtml(reason)}">Not indexed</span>`;
             } else if (shodanInfo === null || shodanInfo === undefined) {
                 portsHtml = '<span style="color: var(--text-secondary);" title="Scanning...">⏳</span>';
             } else if (shodanInfo && shodanInfo.ports && shodanInfo.ports.length > 0) {
@@ -2133,11 +2257,14 @@ class UIRenderer {
             } else {
                 portsHtml = '<span style="color: var(--text-secondary);">—</span>';
             }
-            
+
             // Format vulnerabilities
             let vulnsHtml = '<span style="color: #28a745;">None</span>';
             if (isPrivate) {
                 vulnsHtml = '<span style="color: var(--text-secondary); font-style: italic;" title="Internal/private IP - not scannable from the internet">N/A</span>';
+            } else if (notIndexed) {
+                const reason = (shodanInfo && shodanInfo.reason) || 'Public IP not indexed by Shodan InternetDB';
+                vulnsHtml = `<span style="color: var(--text-secondary); font-style: italic;" title="${window.CommonUtils.escapeHtml(reason)}">Not indexed</span>`;
             } else if (shodanInfo && shodanInfo.vulns && shodanInfo.vulns.length > 0) {
                 const vulnLinks = shodanInfo.vulns.slice(0, 3).map(cve => 
                     `<a href="https://nvd.nist.gov/vuln/detail/${encodeURIComponent(cve)}" target="_blank" rel="noopener" class="cve-link" style="color: #dc3545;">${window.CommonUtils.escapeHtml(cve)}</a>`
@@ -2453,20 +2580,10 @@ class UIRenderer {
         const sectionId = 'rawDNSContent';
         const itemCountText = ` (${rawRecords.length})`;
         
-        // Build table content
-        let tableRows = '';
-        rawRecords.forEach(record => {
-            tableRows += `
-                <tr style="border-bottom: 1px solid var(--border-color);">
-                    <td style="padding: 12px 8px; color: var(--text-primary); word-break: break-all; font-family: monospace;">${window.CommonUtils.escapeHtml(record.host)}</td>
-                    <td style="padding: 12px 8px; color: var(--text-secondary); font-size: 0.9rem; font-family: monospace;">${window.CommonUtils.escapeHtml(record.ttl)}</td>
-                    <td style="padding: 12px 8px; color: var(--text-primary); font-weight: 600; font-family: monospace;">${window.CommonUtils.escapeHtml(record.type)}</td>
-                    <td style="padding: 12px 8px; color: var(--text-secondary); word-break: break-word; font-family: monospace; font-size: 0.9rem;">${window.CommonUtils.escapeHtml(record.data)}</td>
-                </tr>
-            `;
-        });
-        
-        // Match the exact structure from createCollapsibleSection
+        // Match the exact structure from createCollapsibleSection. The static
+        // shell goes through a template element; the (DNS-sourced, untrusted)
+        // record values are then added as textContent table cells - they never
+        // pass through an HTML sink.
         const sectionHTML = `
             <div id="rawDNSWrapper" class="collapsible-section">
                 <div class="section-header" onclick="toggleSection('${sectionId}')">
@@ -2486,17 +2603,36 @@ class UIRenderer {
                                     <th style="padding: 12px 8px; text-align: left; font-weight: 600; color: var(--text-primary); border-bottom: 2px solid var(--border-color);">Record Data</th>
                                 </tr>
                             </thead>
-                            <tbody>
-                                ${tableRows}
-                            </tbody>
+                            <tbody></tbody>
                         </table>
                     </div>
                 </div>
             </div>
         `;
         
+        const template = document.createElement('template');
+        template.innerHTML = sectionHTML;
+        const tbody = template.content.querySelector('tbody');
+        const cellStyles = [
+            'padding: 12px 8px; color: var(--text-primary); word-break: break-all; font-family: monospace;',
+            'padding: 12px 8px; color: var(--text-secondary); font-size: 0.9rem; font-family: monospace;',
+            'padding: 12px 8px; color: var(--text-primary); font-weight: 600; font-family: monospace;',
+            'padding: 12px 8px; color: var(--text-secondary); word-break: break-word; font-family: monospace; font-size: 0.9rem;'
+        ];
+        rawRecords.forEach(record => {
+            const row = document.createElement('tr');
+            row.style.cssText = 'border-bottom: 1px solid var(--border-color);';
+            [record.host, record.ttl, record.type, record.data].forEach((value, index) => {
+                const cell = document.createElement('td');
+                cell.style.cssText = cellStyles[index];
+                cell.textContent = String(value ?? ''); // textContent - untrusted DNS data
+                row.appendChild(cell);
+            });
+            tbody.appendChild(row);
+        });
+
         // Insert right after the export section
-        exportSection.insertAdjacentHTML('afterend', sectionHTML);
+        exportSection.after(template.content);
     }
 
     // Display API notifications - consolidated to show only one per service/API

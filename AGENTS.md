@@ -10,6 +10,7 @@ This document contains recurring instructions, patterns, and best practices for 
 - Use DNS over HTTPS (DoH) for DNS queries
 - No backend APIs, no data collection, no external service dependencies
 - Keep the tool privacy-focused and standalone
+- **`file://` must stay fully functional** (verified 2026-12-10 in Chrome: scans, storage, exports, AI chat with cached models all work from a plain local copy): pages must not require a service worker, must not use protocol-relative (`//cdn/…`) local assets, and must degrade gracefully where a browser denies Cache API/IndexedDB under `file://` (in-memory / uncached fallbacks)
 
 ### 2. Excluded Directories
 - Always work in the root project files only
@@ -461,8 +462,8 @@ If you modify the file structure, update:
 - Removed duplicate `createSubdomainLink()` method in ui-renderer.js
 - Removed ~300 lines of dead code
 
-### Files Currently in Use (as of v1.1.3)
-**JavaScript (11 files):**
+### Files Currently in Use (as of v1.4.0)
+**JavaScript (15 files):**
 1. common.js
 2. logger.js
 3. app.js
@@ -471,15 +472,23 @@ If you modify the file structure, update:
 6. data-processor.js
 7. ui-renderer.js
 8. analysis-controller.js
-9. export-manager.js
-10. visualizer.js
-11. theme-toggle.js
+9. ai-analyzer.js
+10. ai-chat.js
+11. chat-app.js (chat.html page controller - experimental AI Chat)
+12. export-manager.js
+13. visualizer.js
+14. storage-manager.js
+15. theme-toggle.js
+
+**Vendored runtime (lazy-loaded, not precached):**
+- js/vendor/web-llm.esm.js (on-device AI fallback engine, Issue #15)
 
 **CSS (1 file):**
 - style.css
 
-**HTML (2 files):**
+**HTML (3 files):**
 - index.html
+- chat.html (experimental AI Chat over stored analyses)
 - about.html
 
 ## Notes for AI Agents

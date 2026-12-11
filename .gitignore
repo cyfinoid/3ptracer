@@ -5,3 +5,4 @@ mdfiles
 old/
 sample
 .claude
+dns-discovery.test.cjs

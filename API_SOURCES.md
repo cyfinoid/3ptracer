@@ -35,6 +35,7 @@ curl -s "https://crt.sh/?q=%25.cyfinoid.com&output=json" | head -50
 - **Response Format:** JSON array
 - **Authentication:** None required
 - **CORS:** Yes
+- **Update 2026-12-03 (Issue #17 TLSA pin verification):** now also used by `verifyTLSAPins()` in `dns-analyzer.js` to positively match DANE TLSA pins: the response's `pubkey_sha256` / `cert_sha256` fields are compared against TLSA association data (selector 1 → `pubkey_sha256`, selector 0 → `cert_sha256`, matching type 1). Verified live for `mox.wisser.se`: both TLSA pins matched exactly. Pin queries use `include_subdomains=false` (single-hostname budget) and follow the `after` cursor for up to 3 pages; truncated listings downgrade mismatches to unverifiable. Per-pin verdicts: ok / revoked / unmatched / unverifiable / unsupported / unavailable (an `expired` verdict exists defensively but the API normally lists only unexpired issuances; `revoked` reflects the API's revocation flag). All matching issuances are evaluated, so key-reuse renewals keep the pin "ok" when a live renewal exists. Only the hostname is sent; no analysis data leaves the device. Per-certificate signature-hash and key-size judgment remains impossible client-side (crt.sh cert-download endpoint `crt.sh/?d=<id>` serves no CORS headers — verified 2026-12-03 — while its JSON API does: `ACAO: *`).
 - **Test Command:**
 ```bash
 curl -s "https://api.certspotter.com/v1/issuances?domain=cyfinoid.com&include_subdomains=true&expand=dns_names" | head -50
@@ -708,7 +709,27 @@ dig A example.com.black.uribl.com
 - **Error:** `Access to fetch has been blocked by CORS policy: Response to preflight request doesn't pass access control check: No 'Access-Control-Allow-Origin' header is present`
 - **Notes:** Free tier available (1,000 requests/day) but requires API key and is CORS-blocked
 
+## On-Device AI (Issues #15/#18) - no external API calls
+
+- **Engines:** Chrome built-in AI (Summarizer API / Prompt API, on-device Gemini Nano) with two portable fallbacks: WebLLM (MLC/WebGPU) and — new on the chat page — transformers.js (onnxruntime-web/WebGPU). **Marked experimental (still under development).**
+- **Data flow:** ALL inference runs in the browser. Analysis data is never sent to any AI provider. No API keys.
+- **External fetches (user-initiated, one-time):**
+  - Chrome built-in AI: Chrome itself downloads Gemini Nano to the browser profile (browser-managed, outside this app's code). Hardware-gated by Chrome; `availability()` may legitimately return `unavailable`.
+  - WebLLM path: the runtime bundle is vendored at `js/vendor/web-llm.esm.js` (lazy-loaded only on user click); model weights (default SmolLM2-360M-Instruct, ~210 MB) are fetched once from `huggingface.co` / `cdn.jsdelivr.net` and stored in the site's origin cache. Hosts are excluded from the service worker cache (`sw.js` AI_MODEL_HOSTS).
+  - transformers.js path (chat page, experimental): the runtime is loaded from `cdn.jsdelivr.net` (pinned `@huggingface/transformers@4.3.2`, sources: jsdelivr `+esm` → `esm.sh` → raw `dist/transformers.web.js`, `ACAO: *` verified on jsdelivr 2026-12-10); its WebGPU wasm binaries also come from jsdelivr (bundled by the runtime itself, same AI_MODEL_HOSTS bypass). No vendored copy on purpose: the runtime always fetches wasm from the CDN, so vendoring only the JS would not remove the network dependency.
+- **Chat page model catalog (verified via HF API 2026-12-10):**
+  | Model (UI) | Hugging Face repo | dtype | Download | Why this repo |
+  |---|---|---|---|---|
+  | MiniCPM5 1B (default) | `Mike0021/MiniCPM5-1B-ONNX-Web` | `q4` | ~0.9 GB | Community transformers.js build (`onnx/model_q4.onnx`, `transformers.js_config: dtype q4`); `model_type: llama` so no custom class is needed. The official `openbmb/MiniCPM5-1B` has no browser build; `mlc-ai` ships only MiniCPM5-2B (no 1B). Community build - 61 downloads, no validation report - hence the experimental marking. |
+  | Spark-X2.6 1.7B | `mohdmahmodi/Spark-X2.6-1.7B-ONNX-WebGPU` | `q4f16` (falls back `q4` without `shader-f16`) | ~1.2 GB | Validated ONNX/WebGPU build (GSM8K 72.7% = official INT4; BFCL 52.5%); repo README documents transformers.js 4.3 usage directly. KV-cache grows per step under transformers.js (slower at very long contexts - irrelevant for the capped digest/agent loop). |
+  | SmolLM2 360M (sub-500M) | `HuggingFaceTB/SmolLM2-360M-Instruct` (official `onnx/` folder on main) | `q4f16` (falls back `q4`) | ~270 MB | Official transformers.js-ecosystem build from HuggingFaceTB. |
+  - Rejected for the catalog: `XHToken/Spark-X2.6-1.7B` (upstream safetensors, no ONNX/MLC browser build), `openbmb/MiniCPM5-1B` (no browser build), `mlc-ai/MiniCPM5-2B` (WebLLM-only runtime, kept out of the chat page to avoid shipping two portable runtimes' catalogs), `Reza2kn/MiniCPM5-1B-ONNX-Web` (fp32, ~2 GB, exported without KV cache).
+- **Model cache detection:** transformers.js keeps weights in the Cache API store `transformers-cache` (name verified in the 4.3.2 bundle); `AIAnalyzer.getTJSCachedRepos()` scans cache keys by repo path so the chat page can auto-load an already-downloaded model without a click.
+- **Privacy note:** all three paths are opt-in, button-driven (cached models auto-load silently - no network request happens for a cache hit), and documented in `about.html` (Privacy & Security section).
+- **Integration date:** 2026-12-03 (Chrome/WebLLM) · 2026-12-10 (transformers.js chat page, experimental)
+
 ## Contributing
+
 
 When testing new API sources, please document:
 1. Full API endpoint with example

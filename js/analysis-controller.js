@@ -198,7 +198,9 @@ class AnalysisController {
                     if (dkimRecord && dkimRecord.length > 0) {
                         const recordData = dkimRecord[0];
                         const recordStr = typeof recordData === 'string' ? recordData : (recordData.data || String(recordData));
-                        dkimResults.push({ selector, record: recordStr });
+                        // Issue #17: attach cryptographic strength assessment for the UI
+                        const parsedInfo = this.dnsAnalyzer.parseDKIMRecord(recordStr, selector);
+                        dkimResults.push({ selector, record: recordStr, keyStrength: parsedInfo.keyStrength });
                         console.log(`  ✅ Found DKIM selector: ${selector}`);
                     }
                 } catch (e) {
@@ -245,6 +247,9 @@ class AnalysisController {
             this.uiRenderer.updateProgress(85, 'Performing security analysis...');
             const securityResults = await this.performSecurityAnalysis(mainDomainResults, []);
             
+            // Issue #17: DKIM cryptographic strength in quick-email mode
+            this.auditDKIMKeyStrength(dkimResults, securityResults);
+
             // Add email-specific security data
             const extractedEmails = this.extractEmailAddresses(domain, dmarcRecords, txtRecords, tlsRptRecord);
             securityResults.emailSecurity = {
@@ -277,8 +282,13 @@ class AnalysisController {
             this.uiRenderer.updateProgress(100, `Quick + Email checks complete in ${elapsed}s`);
             processedData.scanTime = elapsed;
             if (processedData.stats) processedData.stats.scanTime = elapsed;
+            // Issue #15/#18: persist the completed analysis (IndexedDB) and
+            // hand it to the on-device AI modules BEFORE rendering, together
+            // with the stored analysis id the sidebar session is keyed on.
+            await this.finalizeAI(processedData, securityResults, domain);
             this.displayResults(processedData, securityResults);
-            
+            if (window.aiChat) await window.aiChat.loadSession();
+
             // Enable export
             if (window.exportManager) {
                 const interestingFindings = this.getInterestingFindings(processedData);
@@ -343,8 +353,13 @@ class AnalysisController {
             this.uiRenderer.updateProgress(100, `Analysis complete in ${elapsed}s`);
             processedData.scanTime = elapsed;
             if (processedData.stats) processedData.stats.scanTime = elapsed;
+            // Issue #15/#18: persist the completed analysis (IndexedDB) and
+            // hand it to the on-device AI modules BEFORE rendering, together
+            // with the stored analysis id the sidebar session is keyed on.
+            await this.finalizeAI(processedData, securityResults, domain);
             this.displayResults(processedData, securityResults);
-            
+            if (window.aiChat) await window.aiChat.loadSession();
+
             // Enable export functionality with enhanced data
             console.log('🔍 Checking export manager availability:', !!window.exportManager);
             if (window.exportManager) {
@@ -616,6 +631,120 @@ class AnalysisController {
     }
 
     // Perform comprehensive security analysis
+    /**
+     * Extract unique MX hostnames from raw MX records.
+     * Tolerant of RRSIG/garbage entries: only accepts "priority hostname" shaped data.
+     * @param {Array} mxRecords - Raw MX records (objects with .data, e.g. "10 mx.example.com.")
+     * @returns {Array<string>} Unique lowercased hostnames without trailing dots
+     */
+    extractMXHosts(mxRecords) {
+        if (!Array.isArray(mxRecords)) return [];
+        const hosts = [];
+        for (const record of mxRecords) {
+            const data = record?.data ? String(record.data).trim() : '';
+            const parts = data.split(/\s+/);
+            // MX data is "priority hostname"; the hostname must contain a dot
+            // (base64 RRSIG residue contains no dots, so it is filtered here)
+            if (parts.length !== 2 || !/^\d+$/.test(parts[0])) continue;
+            const host = parts[1].replace(/\.$/, '').toLowerCase();
+            if (host && host.includes('.') && !hosts.includes(host)) {
+                hosts.push(host);
+            }
+        }
+        return hosts;
+    }
+
+    /**
+     * Issue #17: surface weak cryptographic primitives found in DKIM records
+     * (weak RSA key sizes, SHA-1 hash restrictions) as email security issues.
+     * Accepts full-mode records (parsedInfo.keyStrength) and quick-email selector
+     * results (keyStrength attached directly).
+     * @param {Array} dkimRecords - DKIM record entries with key strength data
+     * @param {Object} securityResults - Security results object to append issues to
+     */
+    auditDKIMKeyStrength(dkimRecords, securityResults) {
+        // Dedupe across calls: quick-email mode audits the full-mode selector list
+        // (via performSecurityAnalysis) and the 12-selector quick list, which
+        // overlap - one DNS record must not produce two identical issues.
+        const auditedSelectors = securityResults._dkimAuditedSelectors ||
+            (securityResults._dkimAuditedSelectors = new Set());
+
+        for (const dkimRecord of (Array.isArray(dkimRecords) ? dkimRecords : [])) {
+            const strength = dkimRecord?.parsedInfo?.keyStrength || dkimRecord?.keyStrength || null;
+            if (!strength) continue;
+            const selector = dkimRecord?.parsedInfo?.selector || dkimRecord?.selector || 'unknown';
+            if (auditedSelectors.has(selector)) continue;
+            auditedSelectors.add(selector);
+
+            // Issue #17 (PR #19 parity): revoked / malformed / undecodable keys,
+            // unknown key types and weak/short keys all produce findings.
+            if (strength.level === 'revoked') {
+                securityResults.emailIssues.push({
+                    type: 'DKIM Key Revoked',
+                    risk: 'medium',
+                    description: `DKIM selector '${selector}' has an empty p= tag (revoked key, RFC 6376 §3.6.1). Signatures from this selector will fail verification - typically this means the key was rotated or the service was decommissioned.`,
+                    recommendation: `Remove the revoked DKIM record for selector '${selector}' if the service is gone, or republish a valid key if it is still in use.`
+                });
+            } else if (strength.level === 'malformed') {
+                securityResults.emailIssues.push({
+                    type: 'DKIM Record Malformed',
+                    risk: 'low',
+                    description: `DKIM selector '${selector}' publishes a record without a p= tag - no key material is advertised, so the selector cannot work.`,
+                    recommendation: `Fix or remove the broken DKIM record for selector '${selector}'.`
+                });
+            } else if (strength.level === 'undecodable') {
+                securityResults.emailIssues.push({
+                    type: 'DKIM Key Unparseable',
+                    risk: 'low',
+                    description: `DKIM selector '${selector}' publishes key material that could not be decoded as a DER public key. The selector likely does not work.`,
+                    recommendation: `Republish the DKIM record for selector '${selector}' with a valid public key.`
+                });
+            } else if (strength.level === 'unknown-keytype') {
+                securityResults.emailIssues.push({
+                    type: 'Unknown DKIM Key Type',
+                    risk: 'low',
+                    description: `DKIM selector '${selector}' declares an unrecognized key type: ${strength.concerns[0] || strength.algorithm}.`,
+                    recommendation: `Use k=rsa (RFC 6376) or k=ed25519 (RFC 8463) for DKIM selector '${selector}'.`
+                });
+            } else if (strength.level === 'insufficient') {
+                securityResults.emailIssues.push({
+                    type: 'Weak DKIM Signing Key',
+                    risk: 'high',
+                    description: `DKIM selector '${selector}' uses a ${strength.keyBits}-bit RSA key. ${strength.concerns[0] || 'Keys this small allow attackers to forge signed email for this domain.'}`,
+                    recommendation: `Replace the DKIM key for selector '${selector}' with at least 2048-bit RSA or Ed25519 and publish the new record.`
+                });
+            } else if (strength.level === 'moderate') {
+                securityResults.emailIssues.push({
+                    type: 'DKIM Key Below Recommended Strength',
+                    risk: 'medium',
+                    description: `DKIM selector '${selector}' uses a ${strength.keyBits}-bit RSA key. ${strength.concerns[0] || '1024-bit RSA is deprecated for DKIM (RFC 8301).'}`,
+                    recommendation: `Generate a new 2048-bit RSA or Ed25519 key for DKIM selector '${selector}'.`
+                });
+            }
+
+            // t=y: testing mode is not enforced by receivers (Issue #17, PR #19 parity)
+            if (strength.testingMode) {
+                securityResults.emailIssues.push({
+                    type: 'DKIM Testing Mode',
+                    risk: 'low',
+                    description: `DKIM selector '${selector}': ${strength.concerns.find(c => c.includes('t=y')) || 't=y declares DKIM testing mode; receivers do not enforce this policy.'}.`,
+                    recommendation: `If DKIM for selector '${selector}' works as intended, remove t=y from the record.`
+                });
+            }
+
+            // SHA-1 hash restrictions surface as their own finding
+            const hashConcern = (strength.concerns || []).find(concern => concern.includes('SHA-1'));
+            if (hashConcern) {
+                securityResults.emailIssues.push({
+                    type: 'DKIM SHA-1 Hash Algorithm',
+                    risk: 'medium',
+                    description: `DKIM selector '${selector}': ${hashConcern}.`,
+                    recommendation: `Update the h= tag of DKIM selector '${selector}' to allow sha256 only.`
+                });
+            }
+        }
+    }
+
     async performSecurityAnalysis(mainDomainResults, subdomainResults) {
         console.log(`🔒 Performing security analysis...`);
         
@@ -631,7 +760,9 @@ class AnalysisController {
             smtpTlsReporting: null,  // H7: SMTP TLS Reporting
             dnssec: null,            // M1: DNSSEC Validation
             danglingNS: null,        // M6: Dangling NS Record Detection
-            daneTLSA: null           // L10: DANE/TLSA Record Checking
+            daneTLSA: null,          // L10: DANE/TLSA Record Checking
+            tlsaVerification: null,  // Issue #17 follow-up: TLSA pin verification via CT
+            sshfp: null              // Issue #17 follow-up: SSHFP weak crypto
         };
 
         // H1: Perform SPF Include Chain Analysis
@@ -735,10 +866,48 @@ class AnalysisController {
                         recommendation: 'Verify that DS records are published at your domain registrar to complete the DNSSEC chain of trust.'
                     });
                 }
+
+                // Issue #17: warn about weak/deprecated DNSSEC signing algorithms (RFC 8624)
+                const algorithmAssessment = securityResults.dnssec?.algorithmAssessment;
+                if (algorithmAssessment?.weak?.length > 0) {
+                    const algorithmNames = algorithmAssessment.weak
+                        .map(w => `${w.name} (algorithm ${w.algorithm})`)
+                        .join(', ');
+                    const hasCritical = algorithmAssessment.weak.some(w => w.severity === 'critical');
+                    securityResults.dnsIssues.push({
+                        type: 'Weak DNSSEC Algorithm',
+                        risk: hasCritical ? 'high' : 'medium',
+                        description: `DNSSEC is signed using weak or deprecated algorithm(s): ${algorithmNames}. RFC 8624 deprecates these algorithms, weakening DNSSEC's tamper protection.`,
+                        recommendation: 'Re-sign the zone with RSA/SHA-256 (algorithm 8), ECDSA P-256 (algorithm 13), or Ed25519 (algorithm 15).'
+                    });
+                }
             } catch (error) {
                 console.warn('DNSSEC check failed:', error.message);
             }
             
+            // Issue #17: check DKIM key strength (weak RSA keys, SHA-1 hash tags)
+            this.auditDKIMKeyStrength(mainDomainResults?.records?.DKIM || [], securityResults);
+
+            // Issue #17 follow-up: SSHFP weak cryptography (DSA / SHA-1 fingerprints)
+            this.uiRenderer.updateProgress(89, 'Checking SSHFP records...');
+            try {
+                securityResults.sshfp = await this.dnsAnalyzer.checkSSHFP(mainDomainResults.domain);
+                if (securityResults.sshfp?.weak) {
+                    const weakDescriptions = securityResults.sshfp.records
+                        .filter(r => r.weak)
+                        .map(r => `${r.algorithmName} algorithm with ${r.fingerprintTypeName} fingerprint`)
+                        .join('; ');
+                    securityResults.dnsIssues.push({
+                        type: 'Weak SSHFP Cryptography',
+                        risk: 'medium',
+                        description: `SSHFP records use weak cryptographic primitives: ${weakDescriptions}. DSA is deprecated (RFC 6594) and SHA-1 fingerprints are collision-weak, weakening SSH host verification.`,
+                        recommendation: 'Replace weak SSHFP records with ECDSA or Ed25519 algorithm records using SHA-256 fingerprints (RFC 6594).'
+                    });
+                }
+            } catch (error) {
+                console.warn('SSHFP check failed:', error.message);
+            }
+
             // M6: Check for dangling NS records
             this.uiRenderer.updateProgress(89, 'Checking for dangling NS records...');
             try {
@@ -766,7 +935,10 @@ class AnalysisController {
             // L10: Check for DANE/TLSA records
             this.uiRenderer.updateProgress(89, 'Checking DANE/TLSA records...');
             try {
-                securityResults.daneTLSA = await this.dnsAnalyzer.checkDANETLSA(mainDomainResults.domain);
+                // Issue #16 Bug B: RFC 7672 SMTP DANE lives at _25._tcp.<mx-host>,
+                // so pass the MX hostnames instead of only probing the apex.
+                const mxHosts = this.extractMXHosts(mainDomainResults.records?.MX);
+                securityResults.daneTLSA = await this.dnsAnalyzer.checkDANETLSA(mainDomainResults.domain, mxHosts);
                 if (window.logger) {
                     window.logger.debugJSON('DANE/TLSA check:', securityResults.daneTLSA);
                 }
@@ -774,17 +946,56 @@ class AnalysisController {
             } catch (error) {
                 console.warn('DANE/TLSA check failed:', error.message);
             }
+
+            // Issue #17 follow-up: verify TLSA pins against CT data (Cert Spotter)
+            try {
+                if (securityResults.daneTLSA?.enabled) {
+                    securityResults.tlsaVerification = await this.dnsAnalyzer.verifyTLSAPins(securityResults.daneTLSA);
+                    // Attach to the dane result so the DANE card can render it
+                    securityResults.daneTLSA.pinVerification = securityResults.tlsaVerification;
+                    for (const pin of (securityResults.tlsaVerification?.pins || [])) {
+                        if (pin.verdict === 'expired') {
+                            securityResults.dnsIssues.push({
+                                type: 'Expired DANE Certificate',
+                                risk: 'high',
+                                description: `The TLSA pin for ${pin.host} matches a certificate that expired on ${pin.cert?.notAfter || 'an unknown date'}. DANE-aware senders will reject TLS connections to this service.`,
+                                recommendation: `Publish a new TLSA record for ${pin.host} matching the current certificate, or renew the certificate.`
+                            });
+                        } else if (pin.verdict === 'revoked') {
+                            securityResults.dnsIssues.push({
+                                type: 'Revoked DANE Certificate',
+                                risk: 'medium',
+                                description: `The TLSA pin for ${pin.host} matches a revoked certificate. Revoked certificates should not be trusted for DANE validation.`,
+                                recommendation: `Replace the TLSA record for ${pin.host} with one matching the current, non-revoked certificate.`
+                            });
+                        } else if (pin.verdict === 'unmatched') {
+                            securityResults.dnsIssues.push({
+                                type: 'DANE Pin Mismatch',
+                                risk: 'medium',
+                                description: `The TLSA record for ${pin.host} does not match any Certificate Transparency certificate for that host. This usually means the certificate was rotated without updating the TLSA record, which breaks DANE validation.`,
+                                recommendation: `Re-publish the TLSA record for ${pin.host} to match the currently deployed certificate (or verify this pin uses an internal CA, which cannot be checked against CT).`
+                            });
+                        }
+                        // 'ok', 'unverifiable', 'unsupported', 'unavailable' stay informational
+                    }
+                }
+            } catch (error) {
+                console.warn('TLSA pin verification failed:', error.message);
+            }
         }
 
         if (mainDomainResults?.records) {
             // DNS security issues
-            securityResults.dnsIssues = this.serviceDetector.detectDNSSecurityIssues(mainDomainResults.records);
+            // push() not assign() - the arrays already contain findings pushed
+            // earlier in this method (SPF chain, MTA-STS, DNSSEC, DKIM crypto);
+            // assigning here silently discarded them (found via PR #19 review).
+            securityResults.dnsIssues.push(...this.serviceDetector.detectDNSSecurityIssues(mainDomainResults.records));
             if (window.logger) {
                 window.logger.debugJSON('DNS security issues:', securityResults.dnsIssues);
             }
             
             // Email security issues
-            securityResults.emailIssues = this.serviceDetector.detectEmailSecurityIssues(mainDomainResults.records);
+            securityResults.emailIssues.push(...this.serviceDetector.detectEmailSecurityIssues(mainDomainResults.records));
             if (window.logger) {
                 window.logger.debugJSON('Email security issues:', securityResults.emailIssues);
             }
@@ -924,6 +1135,48 @@ class AnalysisController {
         );
         
         console.log(`✅ Progressive results displayed`);
+    }
+
+    // Issue #15/#18 (persistence): save the completed analysis to IndexedDB and
+    // hand it to the on-device AI modules, keyed on the stored analysis id so
+    // the sidebar chat and summary survive page reloads.
+    async finalizeAI(processedData, securityResults, domain) {
+        let interestingFindings = [];
+        try {
+            interestingFindings = this.getInterestingFindings(processedData);
+        } catch (error) {
+            // never let findings analysis break result handoff - the UI section
+            // and exports tolerate an empty list, and the scan itself succeeded
+            if (window.logger) window.logger.debug('Interesting findings analysis failed:', error);
+        }
+        // Stamp the domain onto the processed data: the AI summary, chat
+        // session records, and sidebar status all read stats.domain /
+        // processedData.domain, which the pipeline itself does not populate.
+        processedData.domain = domain;
+        if (processedData.stats) processedData.stats.domain = domain;
+        let analysisId = null;
+        if (window.storageManager) {
+            try {
+                // saveAnalysis dispatches 3ptracer:analysis-persisted, which
+                // keeps the stored-analyses dropdown current.
+                analysisId = await window.storageManager.saveAnalysis({
+                    domain: domain,
+                    analysisMode: processedData.analysisMode || 'standard',
+                    processedData: processedData,
+                    securityResults: securityResults,
+                    interestingFindings: interestingFindings
+                });
+            } catch (error) {
+                if (window.logger) window.logger.debug('Analysis persistence failed:', error);
+            }
+        }
+        if (window.aiAnalyzer) {
+            window.aiAnalyzer.setContext(processedData, securityResults, interestingFindings);
+        }
+        if (window.aiChat) {
+            window.aiChat.setContext(processedData, securityResults, this.dnsAnalyzer, analysisId);
+        }
+        return analysisId;
     }
 
     // Display all results

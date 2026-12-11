@@ -1,3 +1,16 @@
+// ==========================================
+// AI Assistant feature gate
+// Flip AI_CONFIG.ENABLED to true to enable the AI sidebar, chat, on-device
+// model loading, and summaries. When false (default), the AI scripts skip
+// initialization entirely and the sidebar UI is removed at startup - no AI
+// setup, no model loading, no engine probing runs at all.
+// An existing window.AI_CONFIG is respected (lets tests and embedders force
+// the gate before scripts load).
+// ==========================================
+if (typeof window.AI_CONFIG === 'undefined') {
+    window.AI_CONFIG = { ENABLED: false };
+}
+
 // Common Utilities - Shared functions used across multiple modules
 // This file should be loaded before other JS files that depend on it
 
@@ -160,6 +173,23 @@ const CommonUtils = {
     getSubdomainCanonicalIPv4(subdomain) {
         const list = this.collectSubdomainIPv4Addresses(subdomain);
         return list.length > 0 ? list[0] : null;
+    },
+
+    /**
+     * True when Shodan coverage was skipped for a reason OTHER than the IP
+     * being internal: a public IP that Shodan simply does not index
+     * (residential/dynamic ranges) or a failed lookup. Such hosts are public
+     * and must NOT be labeled "Internal IP" (observed live:
+     * blackice.home.wisser.se -> 217.208.229.135, public Telia Sweden,
+     * mislabeled because Shodan has no entry for it).
+     *
+     * @param {object} subdomain - Subdomain entry ({isPrivateIP, shodanInfo})
+     * @returns {boolean}
+     */
+    isShodanNotIndexed(subdomain) {
+        if (!subdomain || subdomain.isPrivateIP) return false;
+        const shodan = subdomain.shodanInfo;
+        return !!(shodan && shodan.notApplicable);
     }
 };
 

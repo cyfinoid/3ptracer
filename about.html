@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>About - 3rd Party Tracer</title>
-    <link rel="stylesheet" href="css/style.css?v=1.1.3">
+    <link rel="stylesheet" href="css/style.css?v=1.4.0">
 </head>
 <body>
     <div class="container">
@@ -19,6 +19,7 @@
             <p>Advanced Third-Party Service Discovery Tool</p>
             <div style="margin-top: 20px; display: flex; gap: 12px; flex-wrap: wrap; justify-content: center; align-items: center;">
                 <a href="index.html" class="header-nav-link">Back to App</a>
+                <a href="chat.html" class="header-nav-link" title="AI Chat - experimental feature, still under development">💬 AI Chat <span style="font-size: 0.7em; opacity: 0.75; vertical-align: super;">(experimental)</span></a>
                 <a href="https://github.com/sponsors/anantshri" target="_blank" rel="noopener noreferrer" class="header-nav-link sponsor-link" title="Support us on GitHub Sponsors">
                     <span style="margin-right: 4px;">💖</span> Sponsor Me
                 </a>
@@ -172,11 +173,12 @@
                     <h2>🔒 Privacy & Security</h2>
                     <p><strong>3rd Party Tracer</strong> is designed with privacy and security in mind:</p>
                     <ul>
-                        <li><strong>Client-Side Only:</strong> No data is sent to our servers - all processing happens in your browser</li>
+                        <li><strong>Client-Side Only:</strong> No data is sent to our servers - all processing happens in your browser. There is no server at all: downloading the files and opening <code>index.html</code> via <code>file://</code> is a fully supported mode (in Chrome/Edge, saved scans, AI chat and cached on-device models all persist; other browsers may keep some of that session-only)</li>
                         <li><strong>DNS over HTTPS:</strong> All DNS queries are encrypted using DoH protocols</li>
                         <li><strong>No Tracking:</strong> No analytics, cookies, or user tracking mechanisms</li>
                         <li><strong>Open Source:</strong> Transparent code available for security review</li>
                         <li><strong>No API Keys Required:</strong> Uses only public APIs and services</li>
+                        <li><strong>On-Device AI (experimental, opt-in):</strong> The optional AI summary/chat is <strong>experimental and still under development</strong>. It runs entirely in your browser. In Chrome it may use the browser's built-in on-device model (Chrome downloads it to your profile once, outside this app); otherwise you can download one of three small open-weight models (SmolLM2-360M ~270&nbsp;MB, MiniCPM5-1B ~0.9&nbsp;GB, Spark-X2.6-1.7B ~1.2&nbsp;GB) on the 💬 AI Chat page, stored in this site's cache and deletable at any time. Your analysis data is never sent anywhere for AI processing</li>
                     </ul>
                 </div>
 
@@ -397,7 +399,7 @@
                         <a href="https://cyfinoid.com/blog/" target="_blank" class="footer-link">Read Our Blog</a>
                     </div>
                     <div style="margin: 15px 0;">
-                        <a href="https://cyfinoid.com/opensource-by-cyfinoid/" target="_blank" class="footer-link">Open Source By Cyfinoid</a>
+                        <a href="https://cyfinoid.com/opensource/" target="_blank" class="footer-link">Open Source By Cyfinoid</a>
                     </div>
                     <p class="footer-note">Hands-on training in cloud security, Android security, and software supply chain protection</p>
                 </div>
@@ -408,6 +410,6 @@
         </footer>
     </div>
     
-    <script src="js/theme-toggle.js?v=1.1.3"></script>
+    <script src="js/theme-toggle.js?v=1.4.0"></script>
 </body>
 </html> 

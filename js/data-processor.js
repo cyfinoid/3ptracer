@@ -400,10 +400,11 @@ class DataProcessor {
         // 2. Not in CNAME mappings
         // 3. Have IP addresses (not historical)
         // 4. Not redirects to main domain
+        // Field guards: restored/trimmed subdomain entries may lack arrays
         const unclassified = Array.from(this.processedData.subdomains.values()).filter(subdomain => 
             !categorizedSubdomains.has(subdomain.subdomain) && 
             !cnameSubdomainNames.has(subdomain.subdomain) &&
-            subdomain.ipAddresses.length > 0 &&
+            (subdomain.ipAddresses || []).length > 0 &&
             !this.hasSignificantCNAME(subdomain)
         );
 
@@ -415,7 +416,7 @@ class DataProcessor {
     // Check if subdomain has significant CNAME (for CNAME mappings section)
     hasSignificantCNAME(subdomain) {
         return (subdomain.cnameTarget && subdomain.cnameTarget !== subdomain.subdomain) ||
-               (subdomain.cnameChain && subdomain.cnameChain.length > 0);
+               (Array.isArray(subdomain.cnameChain) && subdomain.cnameChain.length > 0);
     }
 
     // Get CNAME mappings

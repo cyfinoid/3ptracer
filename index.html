@@ -7,15 +7,16 @@
     <!-- L3: PWA Manifest -->
     <link rel="manifest" href="manifest.json">
     <meta name="theme-color" content="#667eea">
-    <link rel="stylesheet" href="css/style.css?v=1.1.3">
-    <script defer data-domain="cyfinoid.github.io" src="https://plausible.io/js/script.outbound-links.js"></script>
+    <link rel="stylesheet" href="css/style.css?v=1.4.0">
+    <!-- Plausible analytics - SRI pinned (static script, ACAO:* verified 2026-12-03). If Plausible rotates the file, remove/refresh the hash. -->
+    <script defer data-domain="cyfinoid.github.io" src="https://plausible.io/js/script.outbound-links.js" integrity="sha384-uXTQ+47CtIGWWu25nerJf47HLiVSOMPfWh9K79HFc16EuhYhvMHIiDwin5FZlcJX" crossorigin="anonymous"></script>
     <script>window.plausible = window.plausible || function() { (window.plausible.q = window.plausible.q || []).push(arguments) }</script>
-    
+
 </head>
 <body>
     <!-- L9: Skip to main content link for accessibility -->
     <a href="#main-content" class="skip-link">Skip to main content</a>
-    
+
     <div class="container">
         <div class="theme-toggle-container">
             <button class="theme-toggle" onclick="toggleTheme()" aria-label="Toggle theme" id="themeToggle">
@@ -27,6 +28,7 @@
             <h1><a href="index.html" class="header-title-link">3rd Party Tracer</a></h1>
             <p>Identify third-party services associated with any domain via DNS analysis</p>
             <div style="margin-top: 20px; display: flex; gap: 12px; flex-wrap: wrap; justify-content: center; align-items: center;">
+                <a href="chat.html" class="header-nav-link" title="AI Chat - experimental feature, still under development">💬 AI Chat <span style="font-size: 0.7em; opacity: 0.75; vertical-align: super;">(experimental)</span></a>
                 <a href="about.html" class="header-nav-link">About</a>
                 <a href="https://github.com/sponsors/anantshri" target="_blank" rel="noopener noreferrer" class="header-nav-link sponsor-link" title="Support us on GitHub Sponsors">
                     <span style="margin-right: 4px;">💖</span> Sponsor Me
@@ -47,7 +49,7 @@
                     </small>
                     <div id="batchProgress" style="display: none; margin-top: 10px;"></div>
                 </div>
-                
+
                 <div class="scan-buttons-container">
                     <div class="scan-button-group">
                         <button class="analyze-btn analyze-btn-primary" onclick="analyzeStandard()" id="analyzeStandardBtn">
@@ -64,7 +66,7 @@
                         <small class="scan-desc-secondary">Fast checks: DNS, email security (MX, SPF, DKIM, DMARC)</small>
                     </div>
                 </div>
-                
+
                 <div class="import-section" style="margin-top: 20px; text-align: center;">
                     <input type="file" id="importFileInput" accept=".json" style="display: none;" onchange="handleFileImport(event)">
                     <button class="analyze-btn" onclick="document.getElementById('importFileInput').click()" style="background: var(--bg-tertiary); border: 1px solid var(--border-color); color: var(--text-primary);">
@@ -84,12 +86,18 @@
                 <div class="progress-text" id="progressText">Initializing...</div>
             </div>
 
+            <!-- Stored analyses dropdown: appears once at least one scan is saved -->
+            <div id="storedAnalysesBar" class="stored-analyses-bar" style="display: none;">
+                <label for="storedAnalysesSelect">📂 Stored analyses:</label>
+                <select id="storedAnalysesSelect" onchange="loadStoredAnalysis(this.value)" aria-label="Load a stored analysis"></select>
+            </div>
+
             <div class="results" id="results">
                 <div class="stats" id="stats"></div>
-                
+
                 <!-- Dynamic Content Container - for collapsible sections -->
                 <div id="dynamicResultsContainer"></div>
-                
+
                 <!-- Export Controls -->
                 <div class="export-section" id="exportSection" style="display: none;">
                     <div class="export-header">
@@ -107,12 +115,12 @@
                         </button>
                     </div>
                 </div>
-                
+
                 <div class="service-category" id="apiStatusSection" style="display: none;">
                     <div class="category-header">⚠️ API Issues</div>
                     <div class="service-list" id="apiNotifications"></div>
                 </div>
-                
+
                 <div class="service-category">
                     <div class="category-header">🏢 Microsoft Services</div>
                     <div class="service-list" id="microsoftServices"></div>
@@ -204,7 +212,7 @@
                 </div>
             </div>
         </main>
-        
+
         <footer class="footer" role="contentinfo">
             <div class="footer-content">
                 <div class="footer-section">
@@ -228,7 +236,7 @@
                         <a href="https://cyfinoid.com/blog/" target="_blank" class="footer-link">Read Our Blog</a>
                     </div>
                     <div style="margin: 15px 0;">
-                        <a href="https://cyfinoid.com/opensource-by-cyfinoid/" target="_blank" class="footer-link">Open Source By Cyfinoid</a>
+                        <a href="https://cyfinoid.com/opensource/" target="_blank" class="footer-link">Open Source By Cyfinoid</a>
                     </div>
                     <p class="footer-note">Hands-on training in cloud security, Android security, and software supply chain protection</p>
                 </div>
@@ -236,38 +244,101 @@
                                 <div class="footer-bottom">
                         <p>&copy; 2025 Cyfinoid Research. 3rd Party Tracer - Free Cloud Security Research Tool</p>
                         <p class="footer-bottom-links">
-                            <a href="about.html" class="footer-bottom-link">About</a> | 
-                            <a href="https://github.com/cyfinoid/3ptracer" target="_blank" class="footer-bottom-link">GitHub</a> | 
+                            <a href="about.html" class="footer-bottom-link">About</a> |
+                            <a href="https://github.com/cyfinoid/3ptracer" target="_blank" class="footer-bottom-link">GitHub</a> |
                             <a href="https://cyfinoid.com/" target="_blank" class="footer-bottom-link">Cyfinoid Research</a>
                         </p>
                     </div>
         </footer>
     </div>
 
+    <!-- AI Assistant Sidebar (Issue #15/#18 UI rework) -->
+    <button id="aiSidebarToggle" class="ai-sidebar-fab" style="position: fixed; right: 20px; bottom: 20px; left: auto;" onclick="toggleAISidebar()" aria-controls="aiSidebar" aria-expanded="false" aria-label="Toggle AI Assistant" title="AI Assistant">🤖</button>
+    <div id="aiSidebarBackdrop" class="ai-sidebar-backdrop" onclick="closeAISidebar()" aria-hidden="true"></div>
+    <aside id="aiSidebar" class="ai-sidebar" role="complementary" aria-label="On-device AI Assistant" aria-hidden="true">
+        <div class="ai-sidebar-header">
+            <h3>🤖 AI Assistant</h3>
+            <button class="ai-sidebar-close" onclick="closeAISidebar()" aria-label="Close AI Assistant">✕</button>
+        </div>
+        <div class="ai-sidebar-body">
+            <div class="ai-chat-area">
+                <div id="aiEngineCard" class="ai-engine-card" style="display: none;">
+                    <div id="aiEngineCardText" class="ai-engine-card-text"></div>
+                    <button id="aiEngineCardLoad" class="ai-btn ai-btn-primary" onclick="window.aiChat && window.aiChat.handleEngineCardLoad()">⬇ Load the on-device model</button>
+                    <div id="aiEngineCardStatus" class="ai-sidebar-note"></div>
+                </div>
+                <div id="aiSidebarStatus" class="ai-sidebar-status">Run an analysis to get started.</div>
+                <div id="aiChatLog" class="ai-chat-log"></div>
+                <div class="ai-chat-input-row">
+                    <input id="aiChatInput" type="text" placeholder="e.g. Which vendor hosts the most subdomains?"
+                        onkeydown="if(event.key==='Enter'&&window.aiChat)window.aiChat.handleSend()" />
+                    <button id="aiChatSend" class="ai-btn ai-btn-primary" onclick="window.aiChat && window.aiChat.handleSend()">Ask</button>
+                </div>
+                <div class="ai-chat-footer">
+                    <span id="aiChatBudget">DNS lookups left in budget: 10</span>
+                    <button id="aiChatClear" class="ai-btn ai-btn-ghost ai-btn-small" onclick="window.aiChat && window.aiChat.handleClearChat()">🧹 Clear</button>
+                </div>
+            </div>
+
+            <details id="aiToolsBox" class="ai-sidebar-details">
+                <summary>⚙️ Assistant tools, model &amp; summaries</summary>
+                <div class="ai-details-body">
+                    <p class="ai-sidebar-privacy">
+                        Runs entirely in your browser (Chrome built-in AI, or a small model you download once).
+                        Your analysis data never leaves this device.
+                    </p>
+                    <div class="ai-sidebar-card">
+                        <div class="ai-sidebar-card-title">Exposure Summary (deterministic, no AI)</div>
+                        <ul id="aiSummaryList" class="ai-summary-list">
+                            <li>Run an analysis to populate the summary.</li>
+                        </ul>
+                    </div>
+                    <div class="ai-sidebar-actions">
+                        <button id="aiSummaryButton" class="ai-btn ai-btn-primary" onclick="window.aiAnalyzer && window.aiAnalyzer.handleGenerateSummaryClick()">✨ Generate AI summary</button>
+                        <button id="aiModelButton" class="ai-btn ai-btn-ghost" onclick="window.aiAnalyzer && window.aiAnalyzer.handleLoadModelClick()">⬇ Load model (~210 MB)</button>
+                        <button id="aiModelDeleteButton" class="ai-btn ai-btn-ghost" onclick="window.aiAnalyzer && window.aiAnalyzer.handleDeleteModelClick()">🗑 Delete cached model</button>
+                    </div>
+                    <div id="aiSummaryStatus" class="ai-sidebar-note"></div>
+                    <div id="aiModelStatus" class="ai-sidebar-note"></div>
+                    <div id="aiSummaryOutput" class="ai-summary-output" style="display:none;"></div>
+                </div>
+            </details>
+
+            <details id="aiFindingsBox" class="ai-sidebar-details">
+                <summary>📌 Stored AI findings</summary>
+                <div id="aiFindingsList" class="ai-findings-list"></div>
+            </details>
+        </div>
+    </aside>
+
     <!-- Export Libraries -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/3.0.3/jspdf.umd.min.js" integrity="sha512-+EeCylkt9WHJk5tGJxYdecHOcXFRME7qnbsfeMsdQL6NUPYm2+uGFmyleEqsmVoap/f3dN/sc3BX9t9kHXkHHg==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/5.0.2/jspdf.plugin.autotable.min.js" integrity="sha512-JizZOUNesiGhMcp9fsA/9W31FOat6QysBM8hSj6ir8iIANIUJ2mhko7Lo1+j0ErftmJ8SebMZLm9iielKjeIEQ==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js" integrity="sha512-r22gChDnGvBylk90+2e/ycr3RVrDi8DIOkIGNhJlKfuyQM4tIRAI062MaV8sfjQKYVGjOBaZBOA87z+IhZE9DA==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/shim.min.js" integrity="sha512-nPnkC29R0sikt0ieZaAkk28Ib7Y1Dz7IqePgELH30NnSi1DzG4x+envJAOHz8ZSAveLXAHTR3ai2E9DZUsT8pQ==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
-    
+
     <!-- L1: vis.js for Network Graph Visualization -->
     <!-- Note: vis-network doesn't require external CSS for basic functionality -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/vis-network/9.1.9/dist/vis-network.min.js" integrity="sha512-4/EGWWWj7LIr/e+CvsslZkRk0fHDpf04dydJHoHOH32Mpw8jYU28GNI6mruO7fh/1kq15kSvwhKJftMSlgm0FA==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
-    
+
     <!-- L2: Leaflet.js for Geographic Map -->
     <!-- SRI hashes from cdnjs.cloudflare.com/libraries/leaflet/1.9.4 -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" integrity="sha512-h9FcoyWjHcOcmEVkxOfTLnmZFWIH0iZhZT1H2TbOq55xssQGEJHEaIm+PgoUaZbRvQTNTluNOEfb1ZRy6D3BOw==" crossorigin="anonymous" referrerpolicy="no-referrer" />
     <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js" integrity="sha512-puJW3E/qXDqYp9IfhAI54BJEaWIfloJ7JWs7OeD5i6ruC9JZL1gERT1wjtwXFlh7CjE7ZJ+/vcRZRkIYIb6p4g==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
 
-    <script src="js/common.js?v=1.1.3"></script>
-    <script src="js/logger.js?v=1.1.3"></script>
-    <script src="js/export-manager.js?v=1.1.3"></script>
-    <script src="js/dns-analyzer.js?v=1.1.3"></script>
-    <script src="js/service-detection-engine.js?v=1.1.3"></script>
-    <script src="js/data-processor.js?v=1.1.3"></script>
-    <script src="js/ui-renderer.js?v=1.1.3"></script>
-    <script src="js/analysis-controller.js?v=1.1.3"></script>
-    <script src="js/visualizer.js?v=1.1.3"></script>
-    <script src="js/app.js?v=1.1.3"></script>
-    <script src="js/theme-toggle.js?v=1.1.3"></script>
+    <script src="js/common.js?v=1.4.0"></script>
+    <script src="js/logger.js?v=1.4.0"></script>
+    <script src="js/storage-manager.js?v=1.4.0"></script>
+    <script src="js/export-manager.js?v=1.4.0"></script>
+    <script src="js/dns-analyzer.js?v=1.4.0"></script>
+    <script src="js/service-detection-engine.js?v=1.4.0"></script>
+    <script src="js/data-processor.js?v=1.4.0"></script>
+    <script src="js/ui-renderer.js?v=1.4.0"></script>
+    <script src="js/analysis-controller.js?v=1.4.0"></script>
+    <script src="js/ai-analyzer.js?v=1.4.0"></script>
+    <script src="js/ai-chat.js?v=1.4.0"></script>
+    <script src="js/visualizer.js?v=1.4.0"></script>
+    <script src="js/app.js?v=1.4.0"></script>
+    <script src="js/theme-toggle.js?v=1.4.0"></script>
 </body>
-</html> 
+</html>
+<!-- SW-NAV-MARKER-12345 -->

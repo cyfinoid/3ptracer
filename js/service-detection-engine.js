@@ -1328,8 +1328,11 @@ class ServiceDetectionEngine {
         }
 
         // Process CAA records
+        // Issue #16: skip DNSSEC meta records (RRSIG, type 46) bundled into
+        // the CAA answer - only real CAA entries (or legacy entries without a
+        // type field) become displayed records.
         if (records.CAA) {
-            for (const record of records.CAA) {
+            for (const record of records.CAA.filter(r => !r || !r.type || r.type === 257)) {
                 const caaInfo = this.parseCAARecord(record.data) || {};
                 const caName = this.identifyKnownCA(caaInfo.value) || caaInfo.value;
                 
@@ -1912,15 +1915,19 @@ class ServiceDetectionEngine {
 
     // Process CAA records to detect certificate authority trust relationships
     processCAARecords(caaRecords, detectedServices, domainBeingAnalyzed) {
-        console.log(`🔍 Processing ${caaRecords.length} CAA records for domain: ${domainBeingAnalyzed}`);
-        
-        for (const record of caaRecords) {
+        // Issue #16: guard against DNSSEC meta records (RRSIG, type 46) or
+        // other non-CAA entries that resolvers bundle into the CAA answer -
+        // they must not create services (and malformed data must not crash).
+        const actualCaaRecords = (caaRecords || []).filter(record => !record || !record.type || record.type === 257);
+        console.log(`🔍 Processing ${actualCaaRecords.length} CAA records for domain: ${domainBeingAnalyzed}`);
+
+        for (const record of actualCaaRecords) {
             const caaData = record.data;
             console.log(`🔒 Checking CAA record: ${caaData}`);
-            
+
             // Parse CAA record: flags tag value
             const caaInfo = this.parseCAARecord(caaData);
-            if (caaInfo && caaInfo.tag === 'issue' || caaInfo.tag === 'issuewild') {
+            if (caaInfo && (caaInfo.tag === 'issue' || caaInfo.tag === 'issuewild')) {
                 // This CAA record indicates a trusted certificate authority
                 const caName = this.identifyKnownCA(caaInfo.value);
                 const isKnownCA = caName !== null;
@@ -2303,13 +2310,18 @@ class ServiceDetectionEngine {
         }
         
         // Check for excessive CAA entries (more than 3 means weak certificate authority controls)
-        if (records.CAA && records.CAA.length > 3) {
+        // Issue #16: count only actual CAA records - defensive guard against DNSSEC meta
+        // records (RRSIG) or other non-CAA entries polluting the array.
+        const caaRecordCount = (records.CAA || [])
+            .filter(record => !record || !record.type || record.type === 257)
+            .length;
+        if (caaRecordCount > 3) {
             issues.push({
                 type: 'excessive_caa_entries',
                 risk: 'medium',
-                description: `Excessive CAA entries (${records.CAA.length}) - weak certificate authority controls`,
+                description: `Excessive CAA entries (${caaRecordCount}) - weak certificate authority controls`,
                 recommendation: 'Reduce CAA entries to 3 or fewer. Having too many authorized CAs weakens security controls and increases attack surface. Limit to only essential certificate authorities.',
-                recordCount: records.CAA.length,
+                recordCount: caaRecordCount,
                 details: 'CAA (Certificate Authority Authorization) records specify which Certificate Authorities are allowed to issue certificates. Too many authorized CAs means the security gate is wide open, allowing multiple bypasses.'
             });
         }

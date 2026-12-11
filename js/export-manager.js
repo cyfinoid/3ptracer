@@ -333,12 +333,16 @@ class ExportManager {
                         const subdomain = sub.subdomain || sub.name || sub;
                         const ip = sub.ip || sub.ipAddresses?.[0] || 'N/A';
                         const provider = sub.asnInfo?.org || sub.provider || 'Unknown';
-                        const isPrivate = sub.isPrivateIP || (sub.shodanInfo && sub.shodanInfo.notApplicable);
-                        
+                        const isPrivate = !!sub.isPrivateIP;
+                        const notIndexed = window.CommonUtils.isShodanNotIndexed(sub);
+
                         let ports = 'N/A';
                         let vulns = 'None';
                         if (isPrivate) {
                             ports = 'Internal IP';
+                            vulns = 'N/A';
+                        } else if (notIndexed) {
+                            ports = 'Not in Shodan index';
                             vulns = 'N/A';
                         } else if (sub.shodanInfo && sub.shodanInfo.hasData) {
                             if (sub.shodanInfo.ports && sub.shodanInfo.ports.length > 0) {
@@ -816,12 +820,16 @@ class ExportManager {
         // Research areas as bullet points
         const researchAreas = [
             {
-                title: 'Software Supply Chain Security',
-                url: 'https://cyfinoid.com/research/software-supply-chain-security/'
+                title: 'AI Usage, Infrastructure and Security',
+                url: 'https://cyfinoid.com/research/ai/'
             },
             {
-                title: 'Cloud Environments',
+                title: 'Cloud Security',
                 url: 'https://cyfinoid.com/research/cloud-security/'
+            },
+            {
+                title: 'Software Supply Chain Security',
+                url: 'https://cyfinoid.com/research/software-supply-chain-security/'
             }
         ];
         
@@ -851,19 +859,11 @@ class ExportManager {
         doc.text('Training Programs', margin, currentY);
         currentY += 7;
         
-        // Training courses as bullet points
+        // Trainings hub link as bullet point
         const courses = [
             {
-                title: 'Hacking Multi-Cloud Infrastructure',
-                url: 'https://cyfinoid.com/trainings/hacking-multi-cloud-infrastructure/'
-            },
-            {
-                title: 'Attack & Defend Software Supply Chain',
-                url: 'https://cyfinoid.com/trainings/attack-defend-software-supply-chain/'
-            },
-            {
-                title: 'Attacking CI/CD Pipelines',
-                url: 'https://cyfinoid.com/trainings/attacking-ci-cd-environments/'
+                title: 'Cyfinoid Trainings',
+                url: 'https://cyfinoid.com/trainings/'
             }
         ];
         
@@ -920,10 +920,10 @@ class ExportManager {
         checkPageBreak(12);
         doc.setFontSize(9);
         doc.setTextColor(102, 126, 234);
-        const openSourceLinkText = 'Open Source by Cyfinoid: https://cyfinoid.com/opensource-by-cyfinoid/';
+        const openSourceLinkText = 'Open Source by Cyfinoid: https://cyfinoid.com/opensource/';
         const openSourceLinkWidth = doc.getTextWidth(openSourceLinkText);
         doc.text(openSourceLinkText, margin, currentY);
-        doc.link(margin, currentY - 7, openSourceLinkWidth, 7, { url: 'https://cyfinoid.com/opensource-by-cyfinoid/' });
+        doc.link(margin, currentY - 7, openSourceLinkWidth, 7, { url: 'https://cyfinoid.com/opensource/' });
         currentY += 6;
         
         const githubLinkText = 'GitHub Projects: http://cyfinoid.github.io/';
@@ -1116,13 +1116,17 @@ class ExportManager {
                 const provider = subdomain.provider || subdomain.service || 
                                (subdomain.asnInfo ? subdomain.asnInfo.org : 'Unknown');
                 
-                const isPrivate = subdomain.isPrivateIP || (subdomain.shodanInfo && subdomain.shodanInfo.notApplicable);
-                
+                const isPrivate = !!subdomain.isPrivateIP;
+                const notIndexed = window.CommonUtils.isShodanNotIndexed(subdomain);
+
                 let openPorts = 'N/A';
                 let vulnerabilities = 'None';
-                
+
                 if (isPrivate) {
                     openPorts = 'Internal IP';
+                    vulnerabilities = 'N/A';
+                } else if (notIndexed) {
+                    openPorts = 'Not in Shodan index';
                     vulnerabilities = 'N/A';
                 } else if (subdomain.shodanInfo && subdomain.shodanInfo.hasData) {
                     if (subdomain.shodanInfo.ports && subdomain.shodanInfo.ports.length > 0) {
@@ -1524,7 +1528,8 @@ class ExportManager {
                 const provider = subdomain.provider || subdomain.service || 
                                (subdomain.asnInfo ? subdomain.asnInfo.org : 'Unknown');
                 
-                const isPrivate = subdomain.isPrivateIP || (subdomain.shodanInfo && subdomain.shodanInfo.notApplicable);
+                const isPrivate = !!subdomain.isPrivateIP;
+                const notIndexed = window.CommonUtils.isShodanNotIndexed(subdomain);
                 
                 // ASN info
                 const country = subdomain.asnInfo ? subdomain.asnInfo.country || subdomain.asnInfo.location : 'Unknown';
@@ -1539,6 +1544,12 @@ class ExportManager {
                 
                 if (isPrivate) {
                     openPorts = 'Internal IP';
+                    vulnerabilities = 'N/A';
+                    shodanHostnames = 'N/A';
+                    shodanTags = 'N/A';
+                    cpes = 'N/A';
+                } else if (notIndexed) {
+                    openPorts = 'Not in Shodan index';
                     vulnerabilities = 'N/A';
                     shodanHostnames = 'N/A';
                     shodanTags = 'N/A';
