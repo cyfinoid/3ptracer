@@ -452,7 +452,8 @@ function showBatchResults(results) {
             <div class="batch-results-list" style="max-height: 200px; overflow-y: auto;">
     `;
     
-    for (const result of results) {
+    for (let i = 0; i < results.length; i++) {
+        const result = results[i];
         const icon = result.status === 'success' ? '✅' : '❌';
         const escapedDomain = window.CommonUtils.escapeHtml(result.domain);
         const escapedError = result.error ? window.CommonUtils.escapeHtml(result.error) : 'Failed';
@@ -460,7 +461,7 @@ function showBatchResults(results) {
             <div class="batch-result-item" style="padding: 8px; border-bottom: 1px solid var(--border-color); display: flex; justify-content: space-between; align-items: center;">
                 <span>${icon} ${escapedDomain}</span>
                 ${result.status === 'success' ? `
-                    <button class="batch-view-btn" onclick="viewBatchResult(${JSON.stringify(result.domain)})" style="padding: 4px 8px; font-size: 0.85em; cursor: pointer;">View</button>
+                    <button class="batch-view-btn" onclick="viewBatchResult(${i})" style="padding: 4px 8px; font-size: 0.85em; cursor: pointer;">View</button>
                 ` : `
                     <span style="color: var(--danger-color); font-size: 0.85em;">${escapedError}</span>
                 `}
@@ -477,22 +478,26 @@ function showBatchResults(results) {
     batchProgress.innerHTML = html;
 }
 
-function viewBatchResult(domain) {
-    const result = batchResults.find(r => r.domain === domain);
+function viewBatchResult(index) {
+    // Called with a numeric index (injection-safe: no domain text in the
+    // inline onclick); falls back to a domain-string lookup for old callers.
+    const result = typeof index === 'number'
+        ? batchResults[index]
+        : batchResults.find(r => r.domain === index);
     if (result && result.data && window.exportManager) {
         // Reload this result's data
         const data = result.data;
         window.exportManager.setAnalysisData(
             data.processedData,
             data.securityResults,
-            domain,
+            result.domain,
             data.interestingFindings || []
         );
         // Trigger re-render
         if (window.visualizer) {
             window.visualizer.setData(data.processedData, data.securityResults);
         }
-        alert(`Viewing results for ${domain}. Check the results section.`);
+        alert(`Viewing results for ${result.domain}. Check the results section.`);
     }
 }
 

@@ -3104,6 +3104,253 @@ body.ai-sidebar-open .ai-sidebar-backdrop {
     cursor: pointer;
 }
 
+/* ==========================================
+   A/B compare bar + results (two stored scans of a domain)
+   ========================================== */
+.compare-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 14px;
+    margin-bottom: 12px;
+    background: var(--bg-tertiary);
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    font-size: 0.85em;
+    color: var(--text-secondary);
+}
+
+.compare-bar label {
+    font-weight: 600;
+    color: var(--text-primary);
+    white-space: nowrap;
+}
+
+/* 16px on the selects: anything smaller makes iOS Safari auto-zoom on focus */
+.compare-bar select {
+    flex: 1 1 160px;
+    min-width: 0;
+    padding: 7px 10px;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    background: var(--input-bg);
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 16px;
+    cursor: pointer;
+}
+
+.compare-swap-btn,
+.compare-run-btn {
+    padding: 7px 14px;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    background: var(--bg-tertiary);
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 0.9em;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.compare-run-btn:not(:disabled) {
+    border-color: var(--accent-blue);
+    color: var(--accent-blue);
+    font-weight: 600;
+}
+
+.compare-run-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.compare-run-btn:not(:disabled):hover,
+.compare-swap-btn:hover {
+    opacity: 0.85;
+}
+
+.compare-results {
+    margin-bottom: 16px;
+    padding: 14px;
+    background: var(--card-bg);
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+}
+
+.compare-domain-title {
+    margin: 0 0 6px;
+    font-size: 1.05em;
+    color: var(--text-primary);
+}
+
+.compare-scans-line {
+    margin-bottom: 10px;
+    font-size: 0.85em;
+    color: var(--text-secondary);
+}
+
+.compare-scan-label {
+    color: var(--text-secondary);
+}
+
+.compare-arrow {
+    color: var(--accent-blue);
+    font-weight: 600;
+}
+
+.compare-note {
+    padding: 8px 10px;
+    margin-bottom: 10px;
+    border-radius: 6px;
+    background: var(--bg-tertiary);
+    border: 1px solid var(--border-color);
+    font-size: 0.85em;
+    color: var(--text-secondary);
+}
+
+.compare-note-ok {
+    border-color: var(--accent-green);
+    color: var(--accent-green);
+}
+
+.compare-note-warn {
+    border-color: var(--accent-yellow);
+    color: var(--accent-yellow);
+}
+
+.compare-note-error {
+    border-color: var(--accent-red);
+    color: var(--accent-red);
+}
+
+.compare-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 12px;
+}
+
+.compare-chip {
+    padding: 3px 9px;
+    border: 1px solid var(--border-color);
+    border-radius: 999px;
+    font-size: 0.8em;
+    color: var(--text-secondary);
+    background: var(--bg-tertiary);
+}
+
+.compare-chip.up {
+    border-color: var(--accent-yellow);
+    color: var(--accent-yellow);
+}
+
+.compare-chip.down {
+    border-color: var(--accent-green);
+    color: var(--accent-green);
+}
+
+/* Risk-level chips override the generic up/down colors: growth is bad */
+.compare-chip.compare-risk-high.up,
+.compare-chip.compare-risk-medium.up {
+    border-color: var(--accent-red);
+    color: var(--accent-red);
+}
+
+.compare-chip.compare-risk-low.down,
+.compare-chip.compare-risk-medium.down,
+.compare-chip.compare-risk-high.down {
+    border-color: var(--accent-green);
+    color: var(--accent-green);
+}
+
+.compare-section-content {
+    padding: 6px 2px;
+}
+
+.compare-item {
+    padding: 4px 0;
+    border-bottom: 1px dashed var(--border-color);
+    font-size: 0.87em;
+    color: var(--text-primary);
+    word-break: break-all;
+}
+
+.compare-item:last-child {
+    border-bottom: none;
+}
+
+.compare-item-name {
+    font-weight: 600;
+    color: var(--accent-blue);
+}
+
+.compare-item-added .compare-item-name {
+    color: var(--accent-green);
+}
+
+.compare-item-removed .compare-item-name {
+    color: var(--accent-red);
+}
+
+.compare-item-meta {
+    color: var(--text-secondary);
+    font-weight: 400;
+}
+
+.compare-change-lines {
+    margin-top: 2px;
+}
+
+.compare-change-line {
+    font-size: 0.95em;
+    color: var(--text-secondary);
+}
+
+.compare-change-line.compare-line-up {
+    color: var(--accent-yellow);
+}
+
+.compare-change-line.compare-line-down {
+    color: var(--accent-green);
+}
+
+.compare-risk-badge {
+    display: inline-block;
+    padding: 1px 7px;
+    margin-right: 8px;
+    border-radius: 4px;
+    font-size: 0.75em;
+    font-weight: 700;
+    letter-spacing: 0.4px;
+}
+
+.compare-risk-badge.compare-risk-high {
+    background: rgba(214, 60, 83, 0.15);
+    color: var(--accent-red);
+}
+
+.compare-risk-badge.compare-risk-medium {
+    background: rgba(253, 203, 82, 0.15);
+    color: var(--accent-yellow);
+}
+
+.compare-risk-badge.compare-risk-low,
+.compare-risk-badge.compare-risk-info {
+    background: rgba(127, 209, 185, 0.15);
+    color: var(--accent-green);
+}
+
+@media (max-width: 600px) {
+    .compare-bar select {
+        flex: 1 1 100%;
+    }
+
+    .compare-run-btn {
+        flex: 1 1 auto;
+    }
+}
+
 /* In-chat engine card: surfaces the model loader inside the chat area when
    no usable engine exists (instead of hiding it in a collapsed section) */
 .ai-engine-card {

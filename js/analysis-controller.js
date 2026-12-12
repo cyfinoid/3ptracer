@@ -26,42 +26,7 @@ class AnalysisController {
         
         const emailRegex = /mailto:([^\s,;>"']+)|([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/g;
         const seenEmails = new Set();
-        
-        const processEmail = (email) => {
-            if (!email) return;
-            
-            // Clean up the email
-            email = email.replace(/^mailto:/i, '').trim().toLowerCase();
-            if (!email || !email.includes('@')) return;
-            
-            // Skip if already seen
-            if (seenEmails.has(email)) return;
-            seenEmails.add(email);
-            
-            // Skip DNS proxy/service emails
-            if (excludePatterns.some(pattern => pattern.test(email))) return;
-            
-            // Extract domain from email
-            const emailDomain = email.split('@')[1];
-            const baseDomain = domain.toLowerCase();
-            
-            // Check if internal (same domain or subdomain of analyzed domain)
-            const isInternal = emailDomain === baseDomain || 
-                              emailDomain.endsWith('.' + baseDomain);
-            
-            const emailInfo = {
-                email: email,
-                domain: emailDomain,
-                source: 'Unknown'
-            };
-            
-            if (isInternal) {
-                emails.internal.push(emailInfo);
-            } else {
-                emails.external.push(emailInfo);
-            }
-        };
-        
+
         // Extract from DMARC records (rua and ruf)
         if (dmarcRecords && dmarcRecords.length > 0) {
             for (const record of dmarcRecords) {

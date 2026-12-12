@@ -817,7 +817,7 @@ class DNSAnalyzer {
     async queryDNSServer(domain, type, server) {
         try {
             // SECURITY FIX: Extract hostname from URL and use isDomainOrSubdomain for DNS provider detection
-            let serverHostname = server;
+            let serverHostname;
             try {
                 const urlObj = new URL(server);
                 serverHostname = urlObj.hostname;

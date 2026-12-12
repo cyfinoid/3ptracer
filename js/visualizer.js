@@ -251,7 +251,7 @@ class Visualizer {
 
         // Add markers for each location
         const bounds = [];
-        for (const [key, loc] of locations) {
+        for (const [, loc] of locations) {
             if (loc.coords[0] === 0 && loc.coords[1] === 0) continue;
 
             bounds.push(loc.coords);

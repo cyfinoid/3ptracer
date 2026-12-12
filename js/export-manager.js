@@ -426,7 +426,6 @@ class ExportManager {
 
             const pageHeight = doc.internal.pageSize.height;
             const pageWidth = doc.internal.pageSize.width;
-            const marginBottom = 20;
 
             // ==========================================
             // COVER PAGE
@@ -658,7 +657,6 @@ class ExportManager {
                     },
                     styles: { fontSize: 7.5, cellPadding: 1.5, overflow: 'linebreak', lineWidth: 0.1 }
                 });
-                currentY = doc.lastAutoTable.finalY + 8;
             }
 
             // ==========================================

@@ -92,6 +92,17 @@
                 <select id="storedAnalysesSelect" onchange="loadStoredAnalysis(this.value)" aria-label="Load a stored analysis"></select>
             </div>
 
+            <!-- A/B compare bar: diff two stored scans of the same domain -->
+            <div id="compareBar" class="compare-bar" style="display: none;">
+                <label for="compareDomainSelect">⚖️ Compare scans:</label>
+                <select id="compareDomainSelect" aria-label="Domain to compare"></select>
+                <select id="compareScanA" aria-label="Baseline scan (A)"></select>
+                <button id="compareSwapBtn" class="compare-swap-btn" type="button" title="Swap baseline (A) and comparison (B)" aria-label="Swap baseline and comparison">⇄</button>
+                <select id="compareScanB" aria-label="Comparison scan (B)"></select>
+                <button id="compareRunBtn" class="compare-run-btn" type="button">Compare</button>
+            </div>
+            <div id="compareResults" class="compare-results" style="display: none;" aria-live="polite"></div>
+
             <div class="results" id="results">
                 <div class="stats" id="stats"></div>
 
@@ -339,6 +350,7 @@
     <script src="js/visualizer.js?v=1.4.0"></script>
     <script src="js/app.js?v=1.4.0"></script>
     <script src="js/theme-toggle.js?v=1.4.0"></script>
+    <script src="js/compare-manager.js?v=1.4.0"></script>
 </body>
 </html>
 <!-- SW-NAV-MARKER-12345 -->

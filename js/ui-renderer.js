@@ -2242,7 +2242,6 @@ class UIRenderer {
         const internalCount = allSubdomains.filter(s => !!s.isPrivateIP).length;
         const notIndexedCount = allSubdomains.filter(s => window.CommonUtils.isShodanNotIndexed(s)).length;
         const withShodanQueried = scannableSubdomains.filter(s => s.shodanInfo !== null && s.shodanInfo !== undefined);
-        const withShodanData = scannableSubdomains.filter(s => s.shodanInfo && s.shodanInfo.hasData);
         const withPorts = scannableSubdomains.filter(s => s.shodanInfo && s.shodanInfo.ports && s.shodanInfo.ports.length > 0);
         const withVulns = scannableSubdomains.filter(s => s.shodanInfo && s.shodanInfo.vulns && s.shodanInfo.vulns.length > 0);
         

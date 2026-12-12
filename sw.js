@@ -11,7 +11,11 @@
 // -r2: same release (v1.4.0) but a NEW cache-generation name, so browsers
 // that installed the pre-CodeQL-fix generation swap to the corrected one
 // (generation names are compared, not ordered - the string must differ).
-const CACHE_NAME = '3pt-cache-v1.4.0-r2';
+// -r3: precache list gained compare-manager.js (A/B scan comparison).
+// -r4: precached JS changed mid-cycle (CodeQL fixes in app.js, analysis-
+//      controller.js, export-manager.js, service-detection-engine.js,
+//      ui-renderer.js, visualizer.js, dns-analyzer.js).
+const CACHE_NAME = '3pt-cache-v1.4.0-r4';
 // NOTE: js/vendor/web-llm.esm.js is intentionally NOT precached here - it is
 // lazy-loaded (dynamic import) only when the user opts into the downloadable
 // on-device model (Issue #15). Runtime fetches are still cached by cacheFirst.
@@ -37,7 +41,8 @@ const STATIC_ASSETS = [
     '/js/ai-chat.js',
     '/js/export-manager.js',
     '/js/visualizer.js',
-    '/js/theme-toggle.js'
+    '/js/theme-toggle.js',
+    '/js/compare-manager.js'
 ];
 
 // Model-weight / runtime hosts for the on-device AI feature (Issue #15/#18).

@@ -840,7 +840,7 @@ test('cache-busting versions are consistently set to release version 1.4.0', () 
         assert.ok(html.includes('?v=1.4.0'), `${file}: carries ?v=1.4.0`);
     }
     const sw = readFileSync(`${__dirname}/sw.js`, 'utf8');
-    assert.ok(sw.includes("CACHE_NAME = '3pt-cache-v1.4.0-r2'"), 'sw cache bumped (new generation for the CodeQL fix)');
+    assert.ok(sw.includes("CACHE_NAME = '3pt-cache-v1.4.0-r4'"), 'sw cache bumped (new generation for the compare-manager precache + CodeQL fixes)');
 });
 
 test('stale-asset defenses: chat page handles waiting SWs and cacheFirst bypasses the HTTP cache', () => {

@@ -1528,18 +1528,15 @@ class ServiceDetectionEngine {
                 
                 // Check if it's a known service
                 let serviceInfo = null;
-                let matchedDomain = null;
                 
                 // Check for exact match first
                 if (spfIncludeServices[includeDomain]) {
                     serviceInfo = spfIncludeServices[includeDomain];
-                    matchedDomain = includeDomain;
                 } else {
                     // Check for partial matches (e.g., xxx.sendgrid.net matches sendgrid.net)
                     for (const [knownDomain, info] of Object.entries(spfIncludeServices)) {
                         if (includeDomain.endsWith('.' + knownDomain) || includeDomain === knownDomain) {
                             serviceInfo = info;
-                            matchedDomain = knownDomain;
                             break;
                         }
                     }
@@ -3011,7 +3008,7 @@ class ServiceDetectionEngine {
             return false; // Invalid IP format
         }
         
-        const [a, b, c, d] = parts;
+        const [a, b] = parts;
         
         // 10.0.0.0/8 - Private network (Class A)
         if (a === 10) {
